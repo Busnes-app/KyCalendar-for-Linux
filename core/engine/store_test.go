@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -21,6 +23,7 @@ func TestStoreIsSealedAndBound(t *testing.T) {
 		t.Fatalf("before the first save: %v %v", st, err)
 	}
 	st := newState()
+	st.Origin, st.UserID = origin, "u1"
 	st.Username, st.Events = "sam", []Event{{UID: "1", CalendarID: "c", Title: "MARKER"}}
 	if err := s.save(st); err != nil {
 		t.Fatal(err)
@@ -61,5 +64,108 @@ func TestStoreIsSealedAndBound(t *testing.T) {
 	}
 	if _, err := os.Stat(s.path); !os.IsNotExist(err) {
 		t.Fatal("the file is still there")
+	}
+}
+
+// The copy names its account inside too: one sealed for somebody else does not open under this name.
+func TestStoreNamesItsAccount(t *testing.T) {
+	s, err := openStore(t.TempDir(), "https://cal.example", "u1", newStoreKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		origin, user string
+		version      int
+		opens        bool
+	}{{"https://cal.example", "u1", 1, true}, {"https://cal.example", "u2", 1, false}, {"https://other.example", "u1", 1, false}, {"https://cal.example", "u1", 2, false}} {
+		st := newState()
+		st.Origin, st.UserID, st.Version = c.origin, c.user, c.version
+		if err := s.save(st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.load(); (err == nil) != c.opens {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+func TestStoreFolderIsPrivate(t *testing.T) {
+	key, base := newStoreKey(), t.TempDir()
+	open := func(dir string) (*store, error) { return openStore(dir, "https://cal.example", "u1", key) }
+
+	wide := filepath.Join(base, "wide")
+	if err := os.Mkdir(wide, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(wide, 0o777)
+	half := filepath.Join(wide, ".store-123")
+	_ = os.WriteFile(half, []byte("x"), 0o600)
+	s, err := open(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(wide); info.Mode().Perm() != 0o700 {
+		t.Errorf("others may still enter: %v", info.Mode())
+	}
+	if _, err := os.Lstat(half); !os.IsNotExist(err) {
+		t.Error("a file a crash left half written is still there")
+	}
+
+	link := filepath.Join(base, "link")
+	_ = os.Symlink(wide, link)
+	if _, err := open(link); err == nil {
+		t.Error("a link to a folder was taken")
+	}
+	file := filepath.Join(base, "file")
+	_ = os.WriteFile(file, nil, 0o600)
+	if _, err := open(file); err == nil {
+		t.Error("a file was taken for a folder")
+	}
+
+	// A link or a pipe in the copy's place is not followed and does not block.
+	st := newState()
+	st.Origin, st.UserID = "https://cal.example", "u1"
+	if err := s.save(st); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(base, "elsewhere")
+	if err := os.Rename(s.path, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(elsewhere, s.path)
+	if _, err := s.load(); err == nil {
+		t.Error("a link was followed")
+	}
+	if err := s.save(st); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Lstat(s.path); !info.Mode().IsRegular() {
+		t.Error("saving wrote through a link")
+	}
+	_ = os.Remove(s.path)
+	_ = syscall.Mkfifo(s.path, 0o600)
+	if held, err := os.OpenFile(s.path, os.O_RDWR, 0); err != nil { // a writer, so that a read would wait
+		t.Fatal(err)
+	} else {
+		defer held.Close()
+	}
+	if _, err := s.load(); err == nil {
+		t.Error("a pipe was read")
+	}
+}
+
+func TestAFailedDeletionIsReported(t *testing.T) {
+	s, err := openStore(t.TempDir(), "https://cal.example", "u1", newStoreKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.remove(); err != nil {
+		t.Errorf("nothing to delete: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.path, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.remove(); err == nil {
+		t.Error("the file is still there and nobody was told")
 	}
 }

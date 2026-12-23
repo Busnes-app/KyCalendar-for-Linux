@@ -25,10 +25,6 @@ func (s signInAs) SignIn(ctx context.Context, _ *http.Client, c Credentials) (*S
 	return &Session{Origin: "https://cal.example", UserID: "id-" + c.Username, Username: c.Username, Cookie: "cookie-" + c.Username, CSRF: "x"}, nil
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 const samsEvent = `{"calendar_id":"c","uid":"s1","title":"Sam's secret","start":"2027-12-22T10:00:00Z","end":"2027-12-22T11:00:00Z"}`
 
 // slowServer answers with Sam's data. Requests to slow wait: they say so on asked, then go on when
@@ -92,6 +88,65 @@ func TestLateDaysNeverReachTheNextAccount(t *testing.T) {
 		}
 		nothingOfSam(t, e)
 	}
+}
+
+// Signing out cancels what is on its way. That is no lost connection, also while the server is still
+// being told.
+func TestACancelledRequestIsNotOffline(t *testing.T) {
+	for method, slow := range map[string]string{"fetch": "/api/events", "sync": "/api/calendars", "calendar.delete": "/api/calendars/c"} {
+		asked, over := make(chan struct{}), make(chan struct{})
+		inner := slowServer(slow, http.StatusOK, asked, nil)
+		e := accountEngine(t, roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/auth/logout" {
+				<-over
+			}
+			return inner(r)
+		}))
+		e.state.Calendars = []Calendar{{ID: "c", Name: "Mine", Role: "owner", Components: []string{"VEVENT"}}}
+		done := make(chan error)
+		go func() {
+			_, err := try[any](e, method, obj{"from": "2027-12-01", "days": 42, "id": "c"})
+			done <- err
+		}()
+		<-asked
+		out := make(chan struct{})
+		go func() { e.Call("signout", nil); close(out) }()
+		if err := <-done; codeOf(err) != "signed_out" || e.status().Offline {
+			t.Errorf("%s: %v, offline: %v", method, err, e.status().Offline)
+		}
+		close(over)
+		<-out
+	}
+}
+
+// The server can still have said yes when the session is already over here.
+func TestALateYesIsNotForTheNextAccount(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	inner := slowServer("", http.StatusOK, nil, nil)
+	e := accountEngine(t, roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodDelete {
+			asked <- struct{}{}
+			<-answer
+		}
+		return inner(r)
+	}))
+	e.state.Calendars = []Calendar{{ID: "c", Name: "Mine", Role: "owner", Components: []string{"VEVENT"}}}
+	op := Op{ID: 1, Kind: "event.delete", Calendar: "c", UID: "x", Title: "Sam's"}
+	old := e.api()
+	done := make(chan error)
+	go func() { _, err := try[any](e, "calendar.delete", obj{"id": "c"}); done <- err }()
+	<-asked
+	call[any](t, e, "signout", obj{})
+	call[any](t, e, "signin", obj{"username": "alex", "persist": true})
+	close(answer)
+	if err := <-done; codeOf(err) != "signed_out" {
+		t.Errorf("the late answer: %v", err)
+	}
+	e.state.Outbox = []Op{{ID: 1, Kind: "event.delete", Calendar: "d", UID: "y"}}
+	if !e.settle(old, op, "", "", nil) || len(e.state.Outbox) != 1 {
+		t.Errorf("a late answer settled the next account's change: %+v", e.state.Outbox)
+	}
+	nothingOfSam(t, e)
 }
 
 func TestLateSyncNeverReachesTheNextAccount(t *testing.T) {

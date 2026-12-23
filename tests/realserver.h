@@ -4,6 +4,7 @@
 #include <QJSEngine>
 #include <QJsonArray>
 #include <QDirIterator>
+#include <functional>
 
 void UnitTest::realServer()
 {
@@ -19,7 +20,7 @@ void UnitTest::realServer()
     QSettings settings(m_dir.filePath(QStringLiteral("d.ini")), QSettings::IniFormat);
     FakeKeyring keyring;
     QJSEngine js;
-    js.evaluate(QStringLiteral("var err, seen = 0; function done(ok, e) { seen++; err = e ? e.code : '' }"));
+    js.evaluate(QStringLiteral("var err, seen = 0, said = ''; function done(ok, e) { seen++; said += JSON.stringify([ok, e]); err = e ? e.code : '' }"));
     const auto seen = [&] { return js.globalObject().property(QStringLiteral("seen")).toInt(); };
     const auto code = [&] { return js.globalObject().property(QStringLiteral("err")).toString(); };
     const auto signIn = [&](Backend &b, const char *password, const char *fresh) {
@@ -63,6 +64,36 @@ void UnitTest::realServer()
         QCOMPARE(code(), QString());
         QVERIFY(!keyring.kept.isEmpty());
         QTRY_VERIFY(!b.syncing() && b.status()[QStringLiteral("calendars")].toList().size() > 0);
+        // The secret is in the keyring only, and the interface never gets it: not when signing in, in the status, or by asking.
+        const auto refused = [&](const char *method, const QVariantMap &params) {
+            const int asked = seen();
+            b.call(QString::fromLatin1(method), params, js.globalObject().property(QStringLiteral("done")));
+            return QTest::qWaitFor([&] { return seen() > asked; }, 30000) && code() == QStringLiteral("internal");
+        };
+        QVERIFY(refused("resume", {{QStringLiteral("secret"), QJsonDocument::fromJson(keyring.kept).toVariant()}}));
+        QVERIFY(refused("signin", {{QStringLiteral("origin"), origin}, {QStringLiteral("username"), QStringLiteral("sam")},
+            {QStringLiteral("password"), QStringLiteral("Second-Pass-Phrase-2")}, {QStringLiteral("persist"), true}}));
+        QVERIFY(refused("memory_only", {}) && refused("signout", {}) && refused("init", {}));
+        const auto said = js.globalObject().property(QStringLiteral("said")).toString() + QString::fromUtf8(QJsonDocument::fromVariant(b.status()).toJson());
+        const auto inSettings = [&](const QByteArray &needle) {
+            settings.sync();
+            QFile f(settings.fileName());
+            return f.open(QIODevice::ReadOnly) && f.readAll().contains(needle);
+        };
+        int parts = 0;
+        const std::function<void(const QJsonValue &)> walk = [&](const QJsonValue &v) {
+            if (v.isObject())
+                for (const auto &e : v.toObject())
+                    walk(e);
+            else if (const auto s = v.toString(); s.size() >= 32) { // the session and the key, not the address
+                ++parts;
+                QVERIFY(!said.contains(s));
+                QVERIFY(!filesHold(s.toUtf8()));
+                QVERIFY(!inSettings(s.toUtf8()));
+            }
+        };
+        walk(QJsonDocument::fromJson(keyring.kept).object());
+        QVERIFY(parts >= 2);
 
         const auto at = QDateTime(QDate::currentDate(), QTime(12, 0)).toUTC();
         QVariant calendar;
@@ -86,13 +117,29 @@ void UnitTest::realServer()
         QVERIFY(b.status()[QStringLiteral("signed_in")].toBool());
         QVERIFY(titles(b).contains(QStringLiteral("Kept secret")));
         QTRY_VERIFY(!b.syncing());
+        // The keyring does not delete the sign-in: the person hears of it.
+        keyring.deletable = false;
+        QSignalSpy trouble(&b, &Backend::trouble);
         b.signOut();
-        QTRY_VERIFY(!b.status()[QStringLiteral("signed_in")].toBool());
-        QVERIFY(keyring.kept.isEmpty());
+        QTRY_VERIFY(b.ready());
+        QVERIFY(!b.status()[QStringLiteral("signed_in")].toBool());
+        QCOMPARE(trouble.size(), 1);
+        QVERIFY(!keyring.kept.isEmpty());
         QVERIFY(QDir(data).isEmpty());
+    }
+    {
+        // The next start does not sign in again. It goes on signing out.
+        keyring.deletable = true;
+        Backend b(data, &keyring, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready() && keyring.kept.isEmpty());
+        QVERIFY(!b.status()[QStringLiteral("signed_in")].toBool());
+        QVERIFY(QDir(data).isEmpty());
+        QVERIFY(!settings.contains(QStringLiteral("account/leaving")));
     }
     for (const bool readable : {false, true}) {
         // No keyring, or one that refuses to write: signed in, nothing on disk, and it says so.
+        keyring.kept.clear();
         keyring.readable = readable;
         keyring.writable = false;
         Backend b(data, &keyring, &settings);

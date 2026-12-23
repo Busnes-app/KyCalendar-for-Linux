@@ -82,6 +82,9 @@ func (passwordSignIn) SignIn(ctx context.Context, h *http.Client, c Credentials)
 	if statusOf(err) == http.StatusUnauthorized {
 		return nil, fail("wrong_password", "The user name or password is wrong.")
 	}
+	if statusOf(err) == http.StatusForbidden {
+		return nil, fail("security_check", "The server's security check failed. Try again.")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +105,10 @@ func (passwordSignIn) SignIn(ctx context.Context, h *http.Client, c Credentials)
 		}
 		if _, err := api.do(ctx, http.MethodPost, "/api/auth/change-password", nil, "",
 			map[string]string{"current_password": c.Password, "new_password": c.NewPassword}, nil); err != nil {
+			_, _ = api.do(ctx, http.MethodPost, "/api/auth/logout", nil, "", nil, nil)
+			if statusOf(err) == http.StatusBadRequest {
+				return nil, fail("bad_password", "The server did not accept the new password. Choose another one, of at least 12 characters.")
+			}
 			return nil, err
 		}
 		// A changed password ends every session: sign in with the new one.
@@ -184,7 +191,10 @@ func isKrotri(host string) bool {
 }
 
 // maxPoW bounds the puzzle a server may set; KyCalendar's own default is 20000.
-const maxPoW = 5_000_000
+const (
+	maxPoW     = 5_000_000
+	maxPoWSalt = 256 // it is hashed again for every try
+)
 
 type powChallenge struct {
 	Algorithm string `json:"algorithm"`
@@ -202,7 +212,7 @@ func solvePoW(ctx context.Context, api *client) (string, error) {
 	if err := api.get(ctx, "/api/auth/pow-challenge", nil, &c); err != nil {
 		return "", err
 	}
-	if c.Algorithm != "SHA-256" || c.MaxNumber < 1 || c.MaxNumber > maxPoW {
+	if c.Algorithm != "SHA-256" || c.MaxNumber < 1 || c.MaxNumber > maxPoW || len(c.Salt) > maxPoWSalt {
 		return "", fail("bad_response", "The server's security check was not understood.")
 	}
 	for n := 1; n <= c.MaxNumber; n++ {

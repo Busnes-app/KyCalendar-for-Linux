@@ -102,10 +102,18 @@ func (e *Event) fields(scope string, viewer *time.Location) Fields {
 	return f
 }
 
+// Form is what an editor starts from. The editor gives it back with the edit: ETag names the version
+// the person saw, so a newer one that arrived meanwhile is merged and not overwritten.
+type Form struct {
+	Fields
+	ETag   string   `json:"etag"`
+	Guests []string `json:"guests"` // everyone invited but the person
+}
+
 type Subscription struct {
 	Host        string `json:"host"`
 	RefreshedAt string `json:"refreshed_at,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Error       string `json:"error,omitempty"` // this app's words, not the server's
 }
 
 type Calendar struct {
@@ -195,6 +203,14 @@ func (f *TaskFields) apply(t *Task) {
 	}
 }
 
+// with is these fields and then later ones on top.
+func (f *TaskFields) with(later *TaskFields) *TaskFields {
+	var out TaskFields
+	_ = json.Unmarshal(mustJSON(f), &out)
+	_ = json.Unmarshal(mustJSON(later), &out) // absent fields keep their value
+	return &out
+}
+
 // Op is one change waiting for the server, replayed strictly in order.
 type Op struct {
 	ID       int64  `json:"id"`
@@ -210,7 +226,9 @@ type Op struct {
 	Fields    *Fields     `json:"fields,omitempty"`
 	Base      *Fields     `json:"base,omitempty"`
 	Attendees *[]string   `json:"attendees,omitempty"`
+	Guests    []string    `json:"guests,omitempty"` // the guests the person started from
 	Task      *TaskFields `json:"task,omitempty"`
+	TaskBase  *Task       `json:"task_base,omitempty"`
 	Title     string      `json:"title"`
 	Tries     int         `json:"tries,omitempty"`
 	// Uncertain: a create was sent and no answer came. It is looked for before it is sent again.
@@ -218,7 +236,8 @@ type Op struct {
 	Known     []string `json:"known,omitempty"`
 }
 
-// Problem is a change the server refused for good; the person decides what happens to it.
+// Problem is a change the server refused for good; the person decides what happens to it. UID is set
+// when the item is still there, changed elsewhere: then the edit can be made again on top of it.
 type Problem struct {
 	ID       int64       `json:"id"`
 	Kind     string      `json:"kind"`
@@ -226,7 +245,11 @@ type Problem struct {
 	Message  string      `json:"message"`
 	Calendar string      `json:"calendar"`
 	Fields   *Fields     `json:"fields,omitempty"`
+	Guests   *[]string   `json:"guests,omitempty"`
 	Task     *TaskFields `json:"task,omitempty"`
+	UID      string      `json:"uid,omitempty"`
+	RID      string      `json:"rid,omitempty"`
+	Scope    string      `json:"scope,omitempty"`
 }
 
 // State is everything kept for one account. It is written to disk only sealed (store.go).
@@ -245,7 +268,8 @@ type State struct {
 	Problems   []Problem       `json:"problems"`
 	Hidden     map[string]bool `json:"hidden"`
 	Scheduling bool            `json:"scheduling"`
-	Sealed     int             `json:"sealed"`
+	Sealed     int             `json:"sealed"` // -1: the server did not say
+	Unread     int             `json:"unread"` // entries of the last sync that could not be read
 	LastSync   time.Time       `json:"last_sync"`
 	NextID     int64           `json:"next_id"`
 }

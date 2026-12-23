@@ -15,7 +15,7 @@ class FakeKeyring : public SecretStore
 {
 public:
     QByteArray kept;
-    bool readable = true, writable = true;
+    bool readable = true, writable = true, deletable = true;
     void read(ReadDone done) override { readable ? done(kept.isEmpty() ? Result::Missing : Result::Ok, kept) : done(Result::Unavailable, {}); }
     void write(const QByteArray &secret, Done done) override
     {
@@ -23,7 +23,12 @@ public:
             kept = secret;
         done(writable ? Result::Ok : Result::Unavailable);
     }
-    void remove(Done done) override { kept.clear(); done(Result::Ok); }
+    void remove(Done done) override
+    {
+        if (deletable)
+            kept.clear();
+        done(deletable ? Result::Ok : Result::Unavailable);
+    }
 };
 
 static double luminance(const QColor &c)
