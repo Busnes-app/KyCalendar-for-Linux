@@ -84,7 +84,13 @@ func (e *Engine) note(ctx context.Context, err error) error {
 	case ctx.Err() == context.Canceled:
 		return errSignedOut
 	case statusOf(err) == http.StatusUnauthorized, codeOf(err) == "password_change_required":
+		// The answer is the same for every reason a session can end, so none is given. It is written
+		// down: after a restart nothing opens either. The work that waits stays.
 		e.expired = true
+		if e.state != nil && !e.state.Ended {
+			e.state.Ended = true
+			e.save()
+		}
 		return nil
 	case retryable(err):
 		e.offline = true
@@ -100,72 +106,143 @@ func (e *Engine) push(ctx context.Context, api *client) error {
 			return err
 		}
 		uid, etag, err := e.send(ctx, api, op)
-		if e.settle(api, *op, uid, etag, err) {
+		if err := e.settle(api, *op, uid, etag, err); err != nil {
 			return err
 		}
 	}
 }
 
-// next is a copy of the outbox's first change, or nil when nothing waits.
+// settleTime is how long a request without an answer may still be at work on the server. Only after that
+// does "it is not there" mean that it was not stored.
+const settleTime = time.Minute
+
+// next is a copy of the outbox's first change that can be sent, or nil when there is none. A new item whose
+// first try is unclear waits, and with it whatever builds on it; the rest goes on.
 func (e *Engine) next(api *client) (*Op, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.speaksFor(api) {
 		return nil, errSignedOut
 	}
-	if len(e.state.Outbox) == 0 {
-		return nil, nil
+	now, held := e.now(), map[[2]string]bool{}
+	for _, op := range e.state.Outbox {
+		since := now.Sub(op.Sent)
+		waits := op.Ask != nil || op.Uncertain && op.Done == nil && since >= 0 && since < settleTime
+		if op.Task != nil && op.Task.Parent != nil {
+			waits = waits || held[[2]string{op.Calendar, *op.Task.Parent}]
+		}
+		if item := [2]string{op.Calendar, op.UID}; waits || held[item] {
+			held[item] = true
+			continue
+		}
+		e.sending = op.ID
+		return &op, nil
 	}
-	op := e.state.Outbox[0]
-	e.sending = op.ID
-	return &op, nil
+	return nil, nil
 }
 
-// settle records the outcome of the outbox's first change and reports whether to stop sending.
-func (e *Engine) settle(api *client, op Op, uid, etag string, err error) (stop bool) {
+// settle records the outcome of a change that was sent and reports why sending must stop.
+func (e *Engine) settle(api *client, op Op, uid, etag string, err error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sending = 0
-	if !e.speaksFor(api) || len(e.state.Outbox) == 0 || e.state.Outbox[0].ID != op.ID {
-		return true
+	at := slices.IndexFunc(e.stateOutbox(), func(o Op) bool { return o.ID == op.ID })
+	if !e.speaksFor(api) || at < 0 {
+		return errSignedOut
 	}
-	defer e.save()
-	if err != nil && !refused(err) {
-		e.state.Outbox[0] = op // keeps what sending learned: a merge, a new version, an unanswered create
-		return true
-	}
-	rest := slices.Delete(e.state.Outbox, 0, 1)
-	e.state.Outbox = rest
-	if err != nil {
-		if codeOf(err) != "not_found" || !strings.HasSuffix(op.Kind, ".delete") {
-			e.state.Problems = append(e.state.Problems, e.problem(op, rest, err))
+	switch {
+	case err == nil:
+		if err := e.stored(op, saved{uid, etag}); err != nil {
+			// The server has it and this device cannot write that down. It stays in the queue as sent,
+			// so it is not sent again; on the disk it is marked as unclear.
+			e.state.Outbox[at].Done = &saved{uid, etag}
+			return errNoRoom
 		}
-		if strings.HasSuffix(op.Kind, ".create") {
-			// Later changes to an item that was never made are part of the problem now.
-			e.state.Outbox = slices.DeleteFunc(rest, func(o Op) bool { return o.UID == op.UID })
-		}
-		return false
-	}
-	e.absorb(op, uid, etag)
-	e.replaced(version{op.Calendar, op.UID, op.ETag}, cmp.Or(uid, op.UID), etag)
-	for i := range rest {
-		o := &rest[i]
-		if o.Calendar != op.Calendar {
-			continue
-		}
-		if o.UID == op.UID {
-			// Only a change made on top of this one moves on with it. One made from an older version
-			// keeps that, so the server's answer to it leads to a merge.
-			if o.ETag == op.ETag {
-				o.ETag = cmp.Or(etag, o.ETag)
+	case codeOf(err) == "ask":
+		e.state.Outbox[at] = op
+		e.save()
+	case !refused(err):
+		e.state.Outbox[at] = op // keeps what sending learned: a merge, a new version, an unanswered create
+		e.save()
+		return err
+	default:
+		if e.change(func() {
+			rest := slices.Delete(e.state.Outbox, at, at+1)
+			e.state.Outbox = rest
+			if codeOf(err) != "not_found" || !strings.HasSuffix(op.Kind, ".delete") {
+				e.state.Problems = append(e.state.Problems, e.problem(op, rest, err))
 			}
-			o.UID = cmp.Or(uid, o.UID)
-		}
-		if uid != "" && o.Task != nil && o.Task.Parent != nil && *o.Task.Parent == op.UID {
-			o.Task.Parent = &uid
+			if strings.HasSuffix(op.Kind, ".create") {
+				// Later changes to an item that was never made are part of the problem now.
+				e.state.Outbox = slices.DeleteFunc(rest, func(o Op) bool { return o.Calendar == op.Calendar && o.UID == op.UID })
+			}
+		}) != nil {
+			e.state.Outbox[at] = op // it is sent again, and refused again
+			return errNoRoom
 		}
 	}
-	return false
+	return nil
+}
+
+var errNoRoom = fail("not_saved", "This device cannot save right now. Check the free space.")
+
+// stateOutbox is the queue, empty while signed out. The caller holds mu.
+func (e *Engine) stateOutbox() []Op {
+	if e.state == nil {
+		return nil
+	}
+	return e.state.Outbox
+}
+
+// remember writes down what is about to be sent. The caller does not hold mu.
+func (e *Engine) remember(api *client, op Op) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	at := slices.IndexFunc(e.stateOutbox(), func(o Op) bool { return o.ID == op.ID })
+	if !e.speaksFor(api) || at < 0 {
+		return errSignedOut
+	}
+	if e.change(func() { e.state.Outbox[at] = op }) != nil {
+		return errNoRoom
+	}
+	return nil
+}
+
+// stored takes a change that the server has out of the queue, and moves what was made on top of it on. The
+// caller holds mu.
+func (e *Engine) stored(op Op, now saved) error {
+	uid, etag := now.UID, now.ETag
+	err := e.change(func() {
+		rest := slices.DeleteFunc(e.state.Outbox, func(o Op) bool { return o.ID == op.ID })
+		e.state.Outbox = rest
+		e.absorb(op, uid, etag)
+		for i := range rest {
+			o := &rest[i]
+			if o.Calendar != op.Calendar {
+				continue
+			}
+			if o.UID == op.UID {
+				// Only a change made on top of this one moves on with it. One made from an older version
+				// keeps that, so the server's answer to it leads to a merge.
+				if o.ETag == op.ETag {
+					o.ETag = cmp.Or(etag, o.ETag)
+				}
+				o.UID = cmp.Or(uid, o.UID)
+			}
+			if uid != "" && o.Task != nil && o.Task.Parent != nil && *o.Task.Parent == op.UID {
+				step := *o.Task // the state before keeps its own
+				step.Parent = &uid
+				o.Task = &step
+			}
+		}
+	})
+	if err == nil {
+		e.replaced(version{op.Calendar, op.UID, op.ETag}, cmp.Or(uid, op.UID), etag)
+		if strings.HasPrefix(op.Kind, "event.") {
+			e.extra = nil
+		}
+	}
+	return err
 }
 
 // problem gives a refused change back to the person, with the later changes to an item that was
@@ -221,12 +298,6 @@ func (e *Engine) absorb(op Op, uid, etag string) {
 			ev.ETag, ev.Pending = cmp.Or(etag, ev.ETag), false
 		}
 	}
-	e.extra = nil
-}
-
-type saved struct {
-	UID  string `json:"uid"`
-	ETag string `json:"etag"`
 }
 
 type eventBody struct {
@@ -245,6 +316,9 @@ func (e *Engine) zoneQuery() url.Values {
 // send makes one queued change on the server, merging with a change made elsewhere. op is the
 // caller's copy; what send learns stays in it.
 func (e *Engine) send(ctx context.Context, api *client, op *Op) (uid, etag string, err error) {
+	if op.Done != nil { // only this device's own note of it is missing
+		return op.Done.UID, op.Done.ETag, nil
+	}
 	switch op.Kind {
 	case "event.create", "task.create":
 		return e.sendCreate(ctx, api, op)
@@ -289,6 +363,8 @@ func (e *Engine) send(ctx context.Context, api *client, op *Op) (uid, etag strin
 	}
 }
 
+var errUnreadable = fail("conflict", "The server's copy of it could not be read, so nothing was overwritten.")
+
 var errBothChanged = fail("conflict", "The same part was changed on another device, so nothing was overwritten.")
 
 // rebase puts op on top of the server's present version. A deletion is not carried over to a
@@ -298,11 +374,14 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 		return fail("conflict", "It changed on another device, so it was not deleted. Look at it and delete it again if you still want to.")
 	}
 	if op.Kind == "task.update" {
-		list, _, err := e.readTasks(ctx, api)
+		list, lost, err := e.readTasks(ctx, api)
 		if err != nil {
 			return err
 		}
 		i := slices.IndexFunc(list, func(t Task) bool { return t.CalendarID == op.Calendar && t.UID == op.UID })
+		if i < 0 && lost.may([3]string{op.Calendar, op.UID, ""}) {
+			return errUnreadable
+		}
 		if i < 0 {
 			return fail("not_found", "This task was deleted on another device.")
 		}
@@ -324,11 +403,13 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 	viewer := e.viewer
 	e.mu.Unlock()
 	var found *Event
+	hidden := false
 	for _, at := range []time.Time{near, e.now()} {
-		events, _, err := e.readEvents(ctx, api, at.Add(-maxRange/2), at.Add(maxRange/2), op.Calendar)
+		events, lost, err := e.readEvents(ctx, api, at.Add(-maxRange/2), at.Add(maxRange/2), op.Calendar)
 		if err != nil {
 			return err
 		}
+		hidden = hidden || lost.mayItem(op.Calendar, op.UID)
 		for i := range events {
 			if events[i].UID == op.UID && (op.RID == "" || events[i].RecurrenceID == op.RID) {
 				found = &events[i]
@@ -338,6 +419,9 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 		if found != nil {
 			break
 		}
+	}
+	if found == nil && hidden {
+		return errUnreadable
 	}
 	if found == nil {
 		return fail("not_found", "This event was deleted or moved on another device.")
@@ -368,19 +452,38 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 	return nil
 }
 
-// sendCreate makes a new item. When an earlier try got no answer, the item is looked for
-// first: the server names items itself, so sending again would make a second one.
+// sendCreate makes a new item. The server names items itself and takes no name or key from the app, so
+// sending again after an unclear answer could make a second one. So the try is written down before it
+// goes out, and after an unclear one the server's list is looked through first: when nothing there can be
+// this item it is sent again, and otherwise the person is asked. The app never decides that by itself: the
+// same event may come from another device.
 func (e *Engine) sendCreate(ctx context.Context, api *client, op *Op) (uid, etag string, err error) {
 	if op.Uncertain {
-		s, err := e.lookForCreated(ctx, api, op)
-		if err != nil || s.UID != "" {
-			return s.UID, s.ETag, err
+		like, hidden, err := e.lookAlikes(ctx, api, op)
+		if err != nil {
+			return "", "", err
 		}
-		op.Uncertain = false
+		if len(like) > 0 || hidden {
+			op.Ask = &Ask{Like: like}
+			return "", "", fail("ask", "Is it there already?")
+		}
+	} else {
+		e.mu.Lock()
+		known := e.knownUIDs(op.Calendar)
+		e.mu.Unlock()
+		for _, uid := range op.Known { // and what the person said is another one
+			if !slices.Contains(known, uid) {
+				known = append(known, uid)
+			}
+		}
+		op.Known = known
 	}
-	e.mu.Lock()
-	op.Known = e.knownUIDs(op.Calendar)
-	e.mu.Unlock()
+	unsent := *op
+	op.Uncertain, op.Sent = true, e.clock()
+	if err := e.remember(api, *op); err != nil {
+		*op = unsent
+		return "", "", err
+	}
 	var out saved
 	path := "/api/calendars/" + url.PathEscape(op.Calendar)
 	if op.Kind == "task.create" {
@@ -388,13 +491,19 @@ func (e *Engine) sendCreate(ctx context.Context, api *client, op *Op) (uid, etag
 	} else {
 		_, err = api.do(ctx, http.MethodPost, path+"/events", nil, "", eventBody{Fields: *op.Fields, Attendees: op.Attendees}, &out)
 	}
-	if known, ok := err.(*Error); ok && known.sent {
-		op.Uncertain = true
-	}
 	if err == nil && out.UID == "" {
-		return "", "", fail("bad_response", "The server's answer was not understood.")
+		err = &Error{Status: http.StatusOK, Code: "bad_response", Msg: "The server's answer was not understood.", sent: true}
+	}
+	if known, ok := err.(*Error); ok && !known.sent { // it was refused, or never left this device
+		op.Uncertain = false
 	}
 	return out.UID, out.ETag, err
+}
+
+func (e *Engine) clock() time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.now()
 }
 
 func (e *Engine) knownUIDs(calendar string) []string {
@@ -417,40 +526,52 @@ func (e *Engine) knownUIDs(calendar string) []string {
 	return out
 }
 
-func (e *Engine) lookForCreated(ctx context.Context, api *client, op *Op) (saved, error) {
+// lookAlikes lists what is new in the calendar since op was first sent and has its title or its time. hidden:
+// an entry that cannot be read may be it.
+func (e *Engine) lookAlikes(ctx context.Context, api *client, op *Op) (like []Alike, hidden bool, err error) {
 	if op.Kind == "task.create" {
-		list, _, err := e.readTasks(ctx, api)
+		list, lost, err := e.readTasks(ctx, api)
 		if err != nil {
-			return saved{}, err
+			return nil, false, err
 		}
 		for _, t := range list {
 			if t.CalendarID == op.Calendar && t.Title == *op.Task.Title && !slices.Contains(op.Known, t.UID) {
-				return saved{t.UID, t.ETag}, nil
+				like = append(like, Alike{saved: saved{t.UID, t.ETag}, Title: t.Title, Start: t.Due, AllDay: len(t.Due) == len(time.DateOnly)})
 			}
 		}
-		return saved{}, nil
+		return like, lost.mayBeNew(op.Calendar, op.Known), nil
 	}
 	s, end, ok := spanOf(op.Fields.Start, op.Fields.End, op.Fields.AllDay, time.UTC)
 	if !ok {
-		return saved{}, nil
+		return nil, true, nil
 	}
-	events, _, err := e.readEvents(ctx, api, s.Add(-24*time.Hour), later(end, s).Add(24*time.Hour), op.Calendar)
-	if err != nil {
-		return saved{}, err
-	}
-	for _, ev := range events {
-		f := Fields{Start: ev.SeriesStart, End: ev.SeriesEnd, AllDay: ev.AllDay}
-		mine := Fields{Start: op.Fields.Start, End: op.Fields.End, AllDay: op.Fields.AllDay}
-		if ev.Title == op.Fields.Title && f.sameTimes(mine) && !slices.Contains(op.Known, ev.UID) {
-			return saved{ev.UID, ev.ETag}, nil
+	var events []Event
+	var lost unread
+	// It may have been moved on another device since. A full calendar is searched nearer by.
+	for _, near := range []time.Duration{maxRange / 3, 24 * time.Hour} {
+		events, lost, err = e.readEvents(ctx, api, s.Add(-near), s.Add(min(end.Sub(s), maxRange/3)+near), op.Calendar)
+		if code := codeOf(err); code != "too_many_instances" && code != "too_large" {
+			break
 		}
 	}
-	return saved{}, nil
+	if err != nil {
+		return nil, false, err
+	}
+	seen := slices.Clone(op.Known)
+	mine := Fields{Start: op.Fields.Start, End: op.Fields.End, AllDay: op.Fields.AllDay}
+	for _, ev := range events {
+		times := Fields{Start: ev.SeriesStart, End: ev.SeriesEnd, AllDay: ev.AllDay}
+		if (ev.Title == op.Fields.Title || times.sameTimes(mine)) && !slices.Contains(seen, ev.UID) {
+			seen = append(seen, ev.UID)
+			like = append(like, Alike{saved: saved{ev.UID, ev.ETag}, Title: ev.Title, Start: ev.Start, AllDay: ev.AllDay})
+		}
+	}
+	return like, lost.mayBeNew(op.Calendar, op.Known), nil
 }
 
 // readEvents lists occurrences in [from, to), at most the server's 400 days. Entries with
 // times that do not read are left out and counted.
-func (e *Engine) readEvents(ctx context.Context, api *client, from, to time.Time, calendar string) (events []Event, unread int, err error) {
+func (e *Engine) readEvents(ctx context.Context, api *client, from, to time.Time, calendar string) (events []Event, lost unread, err error) {
 	q := e.zoneQuery()
 	q.Set("start", from.UTC().Format(time.RFC3339))
 	q.Set("end", to.UTC().Format(time.RFC3339))
@@ -459,7 +580,7 @@ func (e *Engine) readEvents(ctx context.Context, api *client, from, to time.Time
 	}
 	var list []json.RawMessage
 	if err := api.get(ctx, "/api/events", q, &list); err != nil {
-		return nil, 0, err
+		return nil, lost, err
 	}
 	return readable(list, func(ev *Event) bool {
 		_, _, ok := ev.span(time.UTC)
@@ -467,36 +588,115 @@ func (e *Engine) readEvents(ctx context.Context, api *client, from, to time.Time
 	})
 }
 
+func eventName(ev *Event) [3]string { return [3]string{ev.CalendarID, ev.UID, ev.RecurrenceID} }
+func taskName(t *Task) [3]string    { return [3]string{t.CalendarID, t.UID, ""} }
+func calendarName(c *Calendar) [3]string {
+	return [3]string{"", c.ID, ""}
+}
+
 // maxListed bounds how many entries one answer may hold. The server's own limits are 5000 events and
 // 5000 tasks.
 const maxListed = 10_000
 
-// readable decodes a list entry by entry, so that a bad one never hides the rest. unread counts what
-// is left out.
-func readable[T any](list []json.RawMessage, valid func(*T) bool) (out []T, unread int, err error) {
-	if len(list) > maxListed {
-		return nil, 0, &Error{Status: http.StatusOK, Code: "too_large", Msg: "The server's answer is too large."}
-	}
-	out = make([]T, 0, len(list))
-	for _, raw := range list {
-		var v T
-		if json.Unmarshal(raw, &v) != nil || !valid(&v) {
-			unread++
-			continue
-		}
-		out = append(out, v)
-	}
-	return out, unread, nil
+// unread is what a list held and nobody can read: how many entries, the names (calendar, item, occurrence)
+// of those that still have one, and how many have none.
+type unread struct {
+	count    int
+	names    map[[3]string]bool
+	nameless int
 }
 
-func (e *Engine) readTasks(ctx context.Context, api *client) ([]Task, int, error) {
+// may reports whether an item missing from the list may be one of the unread ones.
+func (u unread) may(name [3]string) bool { return u.nameless > 0 || u.names[name] }
+
+// mayItem is may for any occurrence of an item.
+func (u unread) mayItem(calendar, uid string) bool {
+	for name := range u.names {
+		if name[0] == calendar && name[1] == uid {
+			return true
+		}
+	}
+	return u.nameless > 0
+}
+
+// mayBeNew reports whether one of the unread entries may be an item that was not there before.
+func (u unread) mayBeNew(calendar string, known []string) bool {
+	for name := range u.names {
+		if name[0] == calendar && !slices.Contains(known, name[1]) {
+			return true
+		}
+	}
+	return u.nameless > 0
+}
+
+// readable decodes a list entry by entry, so that a bad one never hides the rest. lost says what is left out.
+func readable[T any](list []json.RawMessage, valid func(*T) bool) (out []T, lost unread, err error) {
+	if len(list) > maxListed {
+		return nil, lost, &Error{Status: http.StatusOK, Code: "too_large", Msg: "The server's answer is too large."}
+	}
+	out, lost.names = make([]T, 0, len(list)), map[[3]string]bool{}
+	for _, raw := range list {
+		var v T
+		if json.Unmarshal(raw, &v) == nil && valid(&v) {
+			out = append(out, v)
+			continue
+		}
+		lost.count++
+		if name, ok := nameIn(raw); ok {
+			lost.names[name] = true
+		} else {
+			lost.nameless++
+		}
+	}
+	return out, lost, nil
+}
+
+// nameIn reads only the name of an entry, whatever else is wrong with it.
+func nameIn(raw json.RawMessage) (name [3]string, ok bool) {
+	var parts map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return name, false
+	}
+	for i, key := range []string{"calendar_id", "uid", "recurrence_id"} {
+		if text, there := parts[key]; there && json.Unmarshal(text, &name[i]) != nil {
+			return name, false
+		}
+	}
+	if id, there := parts["id"]; there && name[1] == "" && json.Unmarshal(id, &name[1]) != nil {
+		return name, false
+	}
+	return name, name[1] != ""
+}
+
+// keep adds to a list just read what was there before and may be among its unread entries: an entry that
+// cannot be read is not a deleted one.
+func keep[T any](before, now []T, lost unread, name func(*T) [3]string, stale func(*T)) []T {
+	if lost.count == 0 {
+		return now
+	}
+	read := map[[3]string]bool{}
+	for i := range now {
+		read[name(&now[i])] = true
+	}
+	for _, old := range before {
+		if n := name(&old); !read[n] && lost.may(n) {
+			stale(&old)
+			now = append(now, old)
+		}
+	}
+	return now
+}
+
+func staleEvent(ev *Event) { ev.Stale = true }
+
+func (e *Engine) readTasks(ctx context.Context, api *client) ([]Task, unread, error) {
 	q := e.zoneQuery()
 	q.Set("status", "needs-action,in-process,completed")
 	var out struct {
 		Tasks []json.RawMessage `json:"tasks"`
 	}
 	if err := api.get(ctx, "/api/tasks", q, &out); err != nil {
-		return nil, 0, err
+		return nil, unread{}, err
 	}
 	listed := map[version]bool{} // a name listed twice would multiply its steps
 	return readable(out.Tasks, func(t *Task) bool {
@@ -509,37 +709,35 @@ func (e *Engine) readTasks(ctx context.Context, api *client) ([]Task, int, error
 
 // readWindow reads the offline window, narrowing it when the server says it holds too many
 // events to list at once.
-func (e *Engine) readWindow(ctx context.Context, api *client) (events []Event, unread int, from, to time.Time, err error) {
+func (e *Engine) readWindow(ctx context.Context, api *client) (events []Event, lost unread, from, to time.Time, err error) {
 	e.mu.Lock()
 	n := e.now().In(e.viewer)
 	e.mu.Unlock()
-	today := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, n.Location())
+	today := midnight(n.Year(), n.Month(), n.Day(), n.Location())
 	back, ahead := windowBack, windowAhead
 	for {
 		from, to = today.Add(-back), today.Add(ahead)
-		events, unread, err = e.readEvents(ctx, api, from, to, "")
+		events, lost, err = e.readEvents(ctx, api, from, to, "")
 		if code := codeOf(err); code != "too_many_instances" && code != "too_large" || ahead < 14*24*time.Hour {
-			return events, unread, from, to, err
+			return events, lost, from, to, err
 		}
 		back, ahead = back/2, ahead/2
 	}
 }
 
 func (e *Engine) pull(ctx context.Context, api *client) error {
-	calendars, unread, err := e.readCalendars(ctx, api)
+	calendars, lostCalendars, err := e.readCalendars(ctx, api)
 	if err != nil {
 		return err
 	}
-	events, more, from, to, err := e.readWindow(ctx, api)
+	events, lostEvents, from, to, err := e.readWindow(ctx, api)
 	if err != nil {
 		return err
 	}
-	unread += more
-	tasks, more, err := e.readTasks(ctx, api)
+	tasks, lostTasks, err := e.readTasks(ctx, api)
 	if err != nil {
 		return err
 	}
-	unread += more
 	var settings struct {
 		Scheduling bool `json:"scheduling"`
 	}
@@ -571,18 +769,20 @@ func (e *Engine) pull(ctx context.Context, api *client) error {
 		return errSignedOut
 	}
 	st := e.state
-	st.Calendars, st.Events, st.Tasks = calendars, events, tasks
+	st.Calendars = keep(st.Calendars, calendars, lostCalendars, calendarName, func(*Calendar) {})
+	st.Events = keep(st.Events, events, lostEvents, eventName, staleEvent)
+	st.Tasks = keep(st.Tasks, tasks, lostTasks, taskName, func(t *Task) { t.Stale = true })
 	st.WindowFrom, st.WindowTo = from, to
-	st.Scheduling, st.Sealed, st.Unread, st.LastSync = settings.Scheduling, sealedCount, unread, e.now()
+	st.Scheduling, st.Sealed, st.Unread, st.LastSync = settings.Scheduling, sealedCount, lostCalendars.count+lostEvents.count+lostTasks.count, e.now()
 	e.extra = nil
 	e.save()
 	return nil
 }
 
-func (e *Engine) readCalendars(ctx context.Context, api *client) ([]Calendar, int, error) {
+func (e *Engine) readCalendars(ctx context.Context, api *client) ([]Calendar, unread, error) {
 	var list []json.RawMessage
 	if err := api.get(ctx, "/api/calendars", nil, &list); err != nil {
-		return nil, 0, err
+		return nil, unread{}, err
 	}
 	return readable(list, func(c *Calendar) bool {
 		if c.Subscription != nil && c.Subscription.Error != "" {
@@ -601,17 +801,17 @@ func (e *Engine) fetchRange(p struct {
 	viewer, demo := e.viewer, e.demo != nil
 	e.mu.Unlock()
 	api := e.api()
-	first, err := time.ParseInLocation(time.DateOnly, p.From, viewer)
+	first, err := dayStart(p.From, viewer)
 	if err != nil || p.Days < 1 || p.Days > 100 {
 		return nil, fail("bad_request", "The dates were not understood.")
 	}
 	if demo || api == nil {
 		return map[string]bool{"covered": demo}, nil
 	}
-	to := first.AddDate(0, 0, p.Days)
+	to := nextDay(first, p.Days)
 	ctx, cancel := e.within(time.Minute)
 	defer cancel()
-	events, unread, err := e.readEvents(ctx, api, first, to, "")
+	events, lost, err := e.readEvents(ctx, api, first, to, "")
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.speaksFor(api) { // another account's days, or its ended session, are none of this one's
@@ -623,6 +823,8 @@ func (e *Engine) fetchRange(p struct {
 		}
 		return map[string]bool{"covered": false}, nil
 	}
+	name := rangeKey(first, to)
+	events = keep(e.extra[name].Events, events, lost, eventName, staleEvent)
 	held := len(events)
 	for _, m := range e.extra {
 		held += len(m.Events)
@@ -630,6 +832,6 @@ func (e *Engine) fetchRange(p struct {
 	if e.extra == nil || len(e.extra) >= maxExtra || held > maxListed {
 		e.extra = map[string]Month{}
 	}
-	e.extra[rangeKey(first, to)] = Month{events, unread}
+	e.extra[name] = Month{events, lost.count}
 	return map[string]bool{"covered": true}, nil
 }

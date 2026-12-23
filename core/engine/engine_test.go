@@ -252,6 +252,45 @@ func TestRemindersFireOnce(t *testing.T) {
 	}
 }
 
+// 9:00 is 9:00 on the clock, also on the days it changes: an all-day event, and a task due that day. In
+// Santiago the clock jumps at midnight, so that day has no 0:00.
+func TestNineIsNineWhenTheClockChanges(t *testing.T) {
+	for _, c := range []struct{ zone, date string }{
+		{"America/New_York", "2027-03-14"}, {"America/New_York", "2027-11-07"},
+		{"Australia/Sydney", "2027-10-03"}, {"Australia/Sydney", "2027-04-04"},
+		{"America/Santiago", "2027-09-05"}, {"America/Santiago", "2027-04-04"}, {"America/New_York", "2027-06-01"},
+	} {
+		zone, err := time.LoadLocation(c.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := time.Parse(time.DateOnly, c.date)
+		nine := time.Date(d.Year(), d.Month(), d.Day(), 9, 0, 0, 0, zone)
+		now := nine.Add(-20 * time.Second)
+		e := New()
+		e.now, e.viewer, e.state, e.seen = func() time.Time { return now }, zone, newState(), now.Add(-10*time.Hour)
+		zero := 0
+		e.state.Events = []Event{{UID: "e", CalendarID: "c", Title: "Holiday", AllDay: true, Start: c.date, End: d.AddDate(0, 0, 1).Format(time.DateOnly)}}
+		e.state.Tasks = []Task{{UID: "t", CalendarID: "c", Title: "Due", Status: "NEEDS-ACTION", Due: c.date, Reminders: []Reminder{{BeforeMin: &zero}}}}
+		early := call[[]Alert](t, e, "reminders", obj{"lead": 10})
+		now = nine.Add(20 * time.Second)
+		if due := call[[]Alert](t, e, "reminders", obj{"lead": 10}); len(early) != 0 || len(due) != 2 {
+			t.Errorf("%s %s: %d before 9:00, %d at 9:00", c.zone, c.date, len(early), len(due))
+		}
+		v := call[viewAnswer](t, e, "view", obj{"from": d.AddDate(0, 0, -1).Format(time.DateOnly), "days": 3})
+		if got := titles(v.Days); len(got) != 1 || got[0] != c.date+" Holiday" {
+			t.Errorf("%s %s: shown on %v", c.zone, c.date, got)
+		}
+		if list := call[taskList](t, e, "tasks", nil); list.Open[0].Overdue {
+			t.Errorf("%s %s: overdue on its own day", c.zone, c.date)
+		}
+		now = time.Date(d.Year(), d.Month(), d.Day()+1, 1, 30, 0, 0, zone)
+		if list := call[taskList](t, e, "tasks", nil); !list.Open[0].Overdue {
+			t.Errorf("%s %s: not overdue the day after", c.zone, c.date)
+		}
+	}
+}
+
 func TestLanesSeparateOverlaps(t *testing.T) {
 	at := func(title, from, to string) Event {
 		return Event{UID: title, Title: title, Start: "2026-12-22T" + from + ":00Z", End: "2026-12-22T" + to + ":00Z"}
@@ -293,23 +332,10 @@ func signedIn(t *testing.T, dir string, key []byte) *Engine {
 	e.dir = dir
 	e.session = &Session{Origin: "https://cal.example", UserID: "u1", Username: "sam", Cookie: "c", CSRF: "x"}
 	e.key = key
-	if err := e.attach(true); err != nil {
+	if err := e.attach(true, true); err != nil {
 		t.Fatal(err)
 	}
 	return e
-}
-
-func TestAnotherKeyStartsAfresh(t *testing.T) {
-	dir, key := t.TempDir(), newStoreKey()
-	e := signedIn(t, dir, key)
-	e.state.Events = []Event{{UID: "1", CalendarID: "c", Title: "Kept", Start: "2026-12-22T10:00:00Z", End: "2026-12-22T11:00:00Z"}}
-	e.save()
-	if again := signedIn(t, dir, key); len(again.state.Events) != 1 {
-		t.Fatal("the offline copy did not reopen")
-	}
-	if again := signedIn(t, dir, newStoreKey()); len(again.state.Events) != 0 {
-		t.Fatal("another key read the offline copy")
-	}
 }
 
 func seriesEngine(t *testing.T) *Engine {

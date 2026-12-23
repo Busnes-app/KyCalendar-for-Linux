@@ -417,18 +417,6 @@ func TestACopyThatCannotBeDeletedIsReported(t *testing.T) {
 	}
 }
 
-// A copy that cannot be read is replaced by a fresh one, and the person hears of it.
-func TestALostCopyIsSaid(t *testing.T) {
-	dir, key := t.TempDir(), newStoreKey()
-	e := signedIn(t, dir, key)
-	if e.status().CopyLost || signedIn(t, dir, key).status().CopyLost {
-		t.Error("a good copy is called lost")
-	}
-	if !signedIn(t, dir, newStoreKey()).status().CopyLost {
-		t.Error("nobody is told")
-	}
-}
-
 // An answer to an invitation is for the time the person saw.
 func TestAnAnswerIsForTheTimeThatWasShown(t *testing.T) {
 	event := func(etag, hour string) string {

@@ -281,10 +281,11 @@ func TestServerEventsTwoDevices(t *testing.T) {
 	}
 }
 
-// cut passes requests on but loses the answer to the next POST that matches.
+// cut passes requests on but loses the answer to the next POST that matches, or gives a proxy's instead.
 type cut struct {
 	path string
 	left atomic.Int32
+	code int // 0: the connection breaks
 	next http.RoundTripper
 }
 
@@ -293,24 +294,76 @@ func (c *cut) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, c.path) && c.left.Add(-1) >= 0 {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		if c.code != 0 {
+			return reply(r, c.code, "<html>Bad gateway</html>"), nil
+		}
 		return nil, io.ErrUnexpectedEOF
 	}
 	return resp, err
 }
 
+// The server stored the event or the task and the answer did not arrive. Meanwhile another device made the same one.
+// Nothing is sent twice, neither is taken for ours by its looks, and the person's answer decides.
 func TestServerLostAnswerMakesNoDuplicate(t *testing.T) {
 	s := startServer(t)
-	e := s.device(t, "sam")
-	c := &cut{path: "/events", next: e.http.Transport}
-	c.left.Store(1)
-	e.http.Transport = c
-	call[any](t, e, "event.save", obj{"calendar": calendarOf(t, e, "VEVENT"), "fields": timed("Once", 1, 9)})
-	if st := call[Status](t, e, "sync", obj{}); !st.Offline || st.Pending != 1 {
-		t.Fatalf("after the lost answer: %+v", st)
-	}
-	synced(t, e)
-	if got := listed(t, e); len(got) != 1 {
-		t.Fatalf("events: %v", got)
+	for _, c := range []struct {
+		code         int
+		other, same  bool
+		listed, asks int // questions, one after the other, until the answer is "the same"
+	}{{0, false, true, 1, 1}, {502, false, true, 1, 1}, {502, true, true, 2, 1}, {502, true, false, 3, 2}, {0, true, true, 2, 1}} {
+		name := fmt.Sprintf("answer %d, other device %v, same %v", c.code, c.other, c.same)
+		e, b := s.device(t, "sam"), s.device(t, "sam")
+		now := time.Now()
+		e.now = func() time.Time { return now }
+		cal := calendarOf(t, e, "VEVENT")
+		title := "Once " + name
+		lossy := &cut{path: "/events", code: c.code, next: e.http.Transport}
+		lossy.left.Store(1)
+		e.http.Transport = lossy
+		uid := call[map[string]string](t, e, "event.save", obj{"calendar": cal, "fields": timed(title, 1, 9)})["uid"]
+		if st := call[Status](t, e, "sync", obj{}); st.Pending != 1 {
+			t.Fatalf("%s: after the lost answer: %+v", name, st)
+		}
+		save(t, e, obj{"calendar": cal, "uid": uid, "scope": "all"}, func(f *Fields) { f.Location = "Written later" })
+		if c.other {
+			call[any](t, b, "event.save", obj{"calendar": cal, "fields": timed(title, 1, 9)})
+			synced(t, b)
+		}
+		count := func() (n int) {
+			synced(t, b)
+			for _, one := range listed(t, b) {
+				if one == dateIn(1)+" "+title {
+					n++
+				}
+			}
+			return n
+		}
+		before := count()
+		now = now.Add(settleTime + time.Second)
+		st := call[Status](t, e, "sync", obj{})
+		if count() != before || len(st.Unclear) != 1 || st.Pending != 2 {
+			t.Fatalf("%s: %d before, %d after, asks %+v, %d wait", name, before, count(), st.Unclear, st.Pending)
+		}
+		for i := 0; i < c.asks; i++ {
+			asked := e.status().Unclear
+			if len(asked) != 1 {
+				t.Fatalf("%s: question %d: %+v", name, i+1, asked)
+			}
+			call[any](t, e, "unclear.answer", obj{"id": asked[0].ID, "same": c.same})
+		}
+		synced(t, e)
+		if got := count(); got != c.listed {
+			t.Errorf("%s: %d are there, want %d", name, got, c.listed)
+		}
+		written := 0
+		for _, ev := range b.state.Events {
+			if ev.Title == title && ev.Location == "Written later" {
+				written++
+			}
+		}
+		if written != 1 {
+			t.Errorf("%s: the later change is on %d events", name, written)
+		}
 	}
 }
 
@@ -324,12 +377,19 @@ func TestServerOfflineWorkSurvivesRestart(t *testing.T) {
 		t.Fatalf("offline: %+v", st)
 	}
 	again := s.engine()
+	e.release()
 	call[Status](t, again, "init", obj{"dir": e.dir, "zone": "Europe/London"})
 	call[Status](t, again, "resume", obj{"secret": Secret{Session: e.session, StoreKey: e.key}})
 	if !has(listed(t, again), dateIn(1)+" Written offline") {
 		t.Fatal("the offline event was lost with the restart")
 	}
 	s.start(t)
+	// The proxy in front was there and answered 502, so the event may have arrived: the app waits, looks, and
+	// sends it again because nothing like it is there.
+	if st := call[Status](t, again, "sync", obj{}); st.Pending != 1 {
+		t.Fatalf("sent again at once: %+v", st)
+	}
+	again.now = func() time.Time { return time.Now().Add(settleTime + time.Second) }
 	synced(t, again)
 	if got := listed(t, again); len(got) != 1 {
 		t.Fatalf("after reconnecting: %v", got)

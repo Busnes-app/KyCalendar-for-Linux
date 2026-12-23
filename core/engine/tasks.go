@@ -36,8 +36,8 @@ func (e *Engine) currentTasks() []Task {
 func (e *Engine) tasks(none) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	now := e.now()
 	open, done := []TaskView{}, []TaskView{}
@@ -56,8 +56,8 @@ func (e *Engine) tasks(none) (any, error) {
 			done = append(done, v)
 			continue
 		}
-		if d, err := time.ParseInLocation(time.DateOnly, t.Due, e.viewer); err == nil {
-			v.Overdue = !d.AddDate(0, 0, 1).After(now)
+		if d, err := dayStart(t.Due, e.viewer); err == nil {
+			v.Overdue = !nextDay(d, 1).After(now)
 		} else if at, err := time.Parse(time.RFC3339, t.Due); err == nil {
 			v.Overdue = at.Before(now)
 		}
@@ -122,13 +122,14 @@ func nest(list []TaskView) []TaskView {
 
 func (e *Engine) saveTask(p struct {
 	taskRef
-	Fields TaskFields `json:"fields"`
-	Base   *Task      `json:"base"` // the task as the person saw it; required for a change
+	Fields  TaskFields `json:"fields"`
+	Base    *Task      `json:"base"`    // the task as the person saw it; required for a change
+	Problem int64      `json:"problem"` // the refused change this one takes the place of
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	if p.Fields.Title != nil {
 		*p.Fields.Title = strings.TrimSpace(*p.Fields.Title)
@@ -169,7 +170,9 @@ func (e *Engine) saveTask(p struct {
 			e.demo.settle()
 			return map[string]string{"uid": uid}, nil
 		}
-		e.queue(op)
+		if err := e.queue(op, p.Problem); err != nil {
+			return nil, err
+		}
 		return map[string]string{"uid": uid}, nil
 	}
 	t, err := e.writableTask(p.taskRef)
@@ -185,7 +188,9 @@ func (e *Engine) saveTask(p struct {
 		e.demo.settle()
 		return map[string]string{"uid": p.UID}, nil
 	}
-	e.queue(op)
+	if err := e.queue(op, p.Problem); err != nil {
+		return nil, err
+	}
 	return map[string]string{"uid": p.UID}, nil
 }
 
@@ -205,8 +210,8 @@ func (e *Engine) writableTask(r taskRef) (*Task, error) {
 func (e *Engine) deleteTask(r taskRef) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	t, err := e.writableTask(r)
 	if err != nil {
@@ -221,8 +226,8 @@ func (e *Engine) deleteTask(r taskRef) (any, error) {
 		e.demo.tasks = overlayTasks(e.demo.tasks, []Op{op})
 		return none{}, nil
 	}
-	if !e.dropUnsent(r.UID) {
-		e.queue(op)
+	if gone, err := e.dropUnsent(r.UID); gone || err != nil {
+		return none{}, err
 	}
-	return none{}, nil
+	return none{}, e.queue(op, 0)
 }
