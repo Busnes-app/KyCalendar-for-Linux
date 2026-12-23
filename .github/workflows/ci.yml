@@ -43,3 +43,29 @@ jobs:
         env:
           TAGS: ${{ matrix.tags }}
         run: KYCAL_SERVER="$RUNNER_TEMP/kycalendar" go test -race -tags "$TAGS" ./...
+  app:
+    name: app (${{ matrix.brand }})
+    strategy:
+      fail-fast: false
+      matrix:
+        brand: [krotri, ky]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - run: .github/install-sdk.sh python3-gi
+      - run: scripts/server.sh "$RUNNER_TEMP/kycalendar"
+      - name: Build and test, with accounts on the real server
+        env:
+          BRAND: ${{ matrix.brand }}
+        run: KYCAL_SERVER="$RUNNER_TEMP/kycalendar" scripts/dev.sh "$BRAND"
+      - name: The keyring and notifications, on a private session bus
+        env:
+          BRAND: ${{ matrix.brand }}
+        run: scripts/desktop-test.sh "build-$BRAND"
