@@ -7,9 +7,11 @@ import com.kysecurity.calendar
 Flickable {
     id: n
     required property var host
-    readonly property var st: App.status
+    objectName: "notices"
+    property var st: App.status
     property bool memoryRead: false
     property bool sealedRead: false
+    property bool lostRead: false
     implicitHeight: col.implicitHeight > 0 ? col.implicitHeight + 16 : 0
     contentHeight: col.implicitHeight + 16
     clip: true
@@ -64,9 +66,23 @@ Flickable {
             onActed: n.memoryRead = true
         }
         Notice {
+            objectName: "copy-lost"
+            visible: !!n.st.copy_lost && !n.lostRead
+            kind: "warning"
+            text: i18n("The copy on this device could not be read, so it is fetched again. Changes that had not been sent are gone.")
+            action: i18n("OK")
+            onActed: n.lostRead = true
+        }
+        Notice {
+            objectName: "unread"
+            visible: (n.st.unread ?? 0) > 0
+            kind: "warning"
+            text: i18np("One entry from the server could not be read and is not shown.", "%1 entries from the server could not be read and are not shown.", n.st.unread ?? 0)
+        }
+        Notice {
             objectName: "sealed"
-            visible: (n.st.sealed ?? 0) > 0 && !n.sealedRead
-            text: i18np("One end-to-end encrypted calendar is not shown. This app cannot open those yet.", "%1 end-to-end encrypted calendars are not shown. This app cannot open those yet.", n.st.sealed ?? 0)
+            visible: (n.st.sealed ?? 0) !== 0 && !n.sealedRead
+            text: n.st.sealed < 0 ? i18n("The server did not say whether you have end-to-end encrypted calendars. This app cannot show those yet.") : i18np("One end-to-end encrypted calendar is not shown. This app cannot open those yet.", "%1 end-to-end encrypted calendars are not shown. This app cannot open those yet.", n.st.sealed ?? 0)
             action: i18n("OK")
             onActed: n.sealedRead = true
         }

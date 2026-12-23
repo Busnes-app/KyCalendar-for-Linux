@@ -13,7 +13,7 @@ Sheet {
     readonly property bool series: !!ev.recurring
     // An occurrence whose identity is not known can only be changed with its whole series.
     readonly property bool single: series && !!ev.recurrence_id
-    function ref(scope) { return { calendar: ev.calendar_id, uid: ev.uid, rid: scope === "this" ? ev.recurrence_id : "", scope: scope } }
+    function ref(scope) { return { calendar: ev.calendar_id, uid: ev.uid, rid: scope === "this" ? ev.recurrence_id : "", scope: scope, etag: ev.etag } }
     function remove(scope) {
         App.call("event.delete", ref(scope), (ok, err) => { if (err) s.error = err.message; else { s.close(); s.host.say(i18n("Deleted “%1”.", s.ev.title)) } })
     }

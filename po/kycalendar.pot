@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-22 19:26-0500\n"
+"POT-Creation-Date: 2026-12-22 20:35-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,6 +17,25 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: app/Backend.cpp
+#, kde-format
+msgid "Something went wrong."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signed out, but the keyring did not delete the sign-in. The app tries again "
+"when it starts."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signed out on this device. The server could not be told, so the session "
+"there ends later by itself."
+msgstr ""
 
 #: app/Backend.cpp
 #, kde-format
@@ -322,6 +341,13 @@ msgstr ""
 msgid "The event ends before it starts."
 msgstr ""
 
+#: app/qml/EventEditor.qml
+msgctxt "title, time, place"
+msgid ""
+"This event was changed on another device. It now reads: “%1”, %2%3. Saving "
+"puts your version in its place."
+msgstr ""
+
 #: app/qml/EventEditor.qml app/qml/TaskEditor.qml
 msgid "Title"
 msgstr ""
@@ -567,6 +593,24 @@ msgstr ""
 
 #: app/qml/Notices.qml
 msgid "OK"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"The copy on this device could not be read, so it is fetched again. Changes "
+"that had not been sent are gone."
+msgstr ""
+
+#: app/qml/Notices.qml app/qml/SettingsPage.qml
+msgid "One entry from the server could not be read and is not shown."
+msgid_plural "%1 entries from the server could not be read and are not shown."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml
+msgid ""
+"The server did not say whether you have end-to-end encrypted calendars. This "
+"app cannot show those yet."
 msgstr ""
 
 #: app/qml/Notices.qml
@@ -840,6 +884,17 @@ msgstr ""
 msgid "There is no task list you can add to."
 msgstr ""
 
+#: app/qml/TaskEditor.qml app/qml/TasksPage.qml
+msgid "due %1"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgctxt "title, due date"
+msgid ""
+"This task was changed on another device. It now reads: “%1”%2. Saving puts "
+"your version in its place."
+msgstr ""
+
 #: app/qml/TaskEditor.qml
 msgid "You can read this list, but not change it."
 msgstr ""
@@ -892,10 +947,6 @@ msgstr ""
 
 #: app/qml/TaskEditor.qml
 msgid "Add a step"
-msgstr ""
-
-#: app/qml/TasksPage.qml
-msgid "due %1"
 msgstr ""
 
 #: app/qml/TasksPage.qml

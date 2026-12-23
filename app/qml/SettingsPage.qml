@@ -84,6 +84,7 @@ Flickable {
             }
             T { visible: !!p.st.memory_only; text: i18n("Nothing is kept on this device, because it has no working keyring."); wrapMode: Text.Wrap; Layout.fillWidth: true }
             T { visible: (p.st.sealed ?? 0) > 0; text: i18np("One end-to-end encrypted calendar is not shown.", "%1 end-to-end encrypted calendars are not shown.", p.st.sealed ?? 0); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            T { visible: (p.st.unread ?? 0) > 0; text: i18np("One entry from the server could not be read and is not shown.", "%1 entries from the server could not be read and are not shown.", p.st.unread ?? 0); wrapMode: Text.Wrap; Layout.fillWidth: true }
             Btn { objectName: "sync-now"; visible: !p.st.demo && !p.st.expired; text: App.syncing ? i18n("Updating…") : i18n("Update now"); glyph: "refresh-cw"; enabled: !App.syncing; Layout.fillWidth: true; onClicked: App.sync() }
             Btn { objectName: "sign-out"; text: p.st.demo ? i18n("Exit demo") : i18n("Sign out"); glyph: "log-out"; Layout.fillWidth: true; onClicked: p.st.demo ? App.signOut() : out.open() }
         }

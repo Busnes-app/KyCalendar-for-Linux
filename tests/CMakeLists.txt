@@ -11,13 +11,25 @@ target_link_libraries(uitest PRIVATE kycalapp Qt6::Test)
 # Split so they run side by side: one process per screen shape, and one for the flows.
 set(_flows signIn eventLifeOnAPhone unsavedWorkIsNotLostByAccident focusedFieldStaysAboveTheKeyboard timeAndDatePickers
   tasksAndInvitations themesFollowTheBrand calendars overlaps leavingTheDemoLeavesNothing)
+set(_rules longLists enterFollowsTheButton serverTextIsOnlyText whatIsMissingIsSaid)
+# A test that no list names would never run.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS uitest.cpp)
+file(STRINGS uitest.cpp _slots REGEX "^    void [A-Za-z]+\\(\\)$")
+foreach(_slot ${_slots})
+  string(REGEX REPLACE "^    void ([A-Za-z]+).*" "\\1" _slot "${_slot}")
+  if(NOT _slot IN_LIST _flows AND NOT _slot IN_LIST _rules
+     AND NOT _slot MATCHES "^(demo|initTestCase|cleanupTestCase|pages|noWarnings|realAccount|accountsShareNothing)$")
+    message(FATAL_ERROR "uitest.cpp has ${_slot}, and no test runs it")
+  endif()
+endforeach()
 add_test(NAME ui-phone COMMAND uitest pages:phone noWarnings)
 add_test(NAME ui-landscape COMMAND uitest pages:landscape noWarnings)
 add_test(NAME ui-desktop COMMAND uitest pages:desktop noWarnings)
 add_test(NAME ui-flows COMMAND uitest ${_flows} noWarnings)
+add_test(NAME ui-rules COMMAND uitest ${_rules} noWarnings)
 add_test(NAME ui-account COMMAND uitest realAccount noWarnings)
 add_test(NAME ui-accounts COMMAND uitest accountsShareNothing noWarnings)
-set_tests_properties(ui-phone ui-landscape ui-desktop ui-flows ui-account ui-accounts PROPERTIES
+set_tests_properties(ui-phone ui-landscape ui-desktop ui-flows ui-rules ui-account ui-accounts PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;LC_ALL=C.UTF-8;TZ=Europe/London" TIMEOUT 180)
 foreach(_test ui-account ui-accounts)
   set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "SSL_CERT_FILE=${CMAKE_CURRENT_BINARY_DIR}/${_test}.pem")

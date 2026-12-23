@@ -11,6 +11,7 @@ Sheet {
     property bool hasDue: false
     property bool hasTime: false
     property date due: new Date()
+    property bool changed: false // elsewhere too, since the edit that is open again was made
     property int problem: 0
     property string before
     readonly property var writable: (App.status.calendars ?? []).filter(c => c.writable && c.tasks)
@@ -38,14 +39,23 @@ Sheet {
     }
     function create(parent) {
         if (!writable.length) { host.say(i18n("There is no task list you can add to.")); return }
-        task = null; parentTask = parent; problem = 0
+        task = null; parentTask = parent; problem = 0; changed = false
         list.value = parent ? parent.calendar_id : writable[0].id
         fill({})
     }
-    function edit(t) { task = t; parentTask = null; problem = 0; list.value = t.calendar_id; fill(t) }
+    function edit(t) { task = t; parentTask = null; problem = 0; changed = false; list.value = t.calendar_id; fill(t) }
+    // A change that was not saved: on top of the task as it is now, or as a new one when it is gone.
     function reopen(p) {
+        if (!p.uid) { renew(p); return }
+        App.call("tasks", {}, (ok, err) => {
+            const t = ok ? ok.open.concat(ok.done).find(x => x.uid === p.uid && x.calendar_id === p.calendar) : null
+            if (!t) { renew(p); return }
+            edit(t); fill(Object.assign({}, t, p.task)); problem = p.id; changed = true
+        })
+    }
+    function renew(p) {
         if (!writable.length) return
-        task = null; parentTask = null; problem = p.id
+        changed = false; task = null; parentTask = null; problem = p.id
         list.value = (writable.find(c => c.id === p.calendar) ?? writable[0]).id
         fill(p.task)
         if (!name.text) name.text = p.title
@@ -66,7 +76,7 @@ Sheet {
         else if (set === -1 && old.length && !(remind.value === -2)) f.reminders = []
         if (parentTask) f.parent = parentTask.uid
         busy = true
-        App.call("task.save", { calendar: list.value, uid: was.uid ?? "", fields: f }, (ok, err) => {
+        App.call("task.save", { calendar: list.value, uid: was.uid ?? "", base: task, fields: f }, (ok, err) => {
             busy = false
             if (err) { error = err.message; return }
             if (problem) App.call("problem.dismiss", { id: problem }, null)
@@ -74,12 +84,18 @@ Sheet {
         })
     }
 
+    Notice {
+        objectName: "task-theirs"
+        visible: s.changed && !!s.task
+        kind: "warning"
+        text: s.task ? i18nc("title, due date", "This task was changed on another device. It now reads: “%1”%2. Saving puts your version in its place.", s.task.title, s.task.due ? ", " + i18n("due %1", U.due(s.task.due)) : "") : ""
+    }
     Notice { visible: s.readOnly; text: i18n("You can read this list, but not change it.") }
     ColumnLayout {
         enabled: !s.readOnly
         spacing: 16
         Layout.fillWidth: true
-        Field { id: name; objectName: "task-name"; label: i18n("Title"); onAccepted: s.save() }
+        Field { id: name; objectName: "task-name"; label: i18n("Title"); onAccepted: s.act() }
         Pick { id: list; objectName: "task-listpick"; visible: !s.task && !s.parentTask && s.writable.length > 1; label: i18n("List"); options: s.writable.map(c => ({ value: c.id, label: c.name, color: c.color || Theme.accent })) }
         ColumnLayout {
             spacing: 6
@@ -124,6 +140,6 @@ Sheet {
         id: sure
         title: i18n("Delete “%1”?", s.task?.title ?? "")
         action: i18n("Delete")
-        onAccepted: App.call("task.delete", { calendar: s.task.calendar_id, uid: s.task.uid }, (ok, err) => { if (err) s.error = err.message; else { s.before = ""; s.close() } })
+        onAccepted: App.call("task.delete", { calendar: s.task.calendar_id, uid: s.task.uid, etag: s.task.etag }, (ok, err) => { if (err) s.error = err.message; else { s.before = ""; s.close() } })
     }
 }

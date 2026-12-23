@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -22,14 +23,18 @@ struct TestServer {
     explicit TestServer(const QString &path)
         : bin(path)
     {
+        // Both take a port number, so another program could take the port first. An address of its own
+        // keeps this server apart from every other test server on this machine.
+        auto *random = QRandomGenerator::global();
+        const auto host = QStringLiteral("127.%1.%2.%3").arg(random->bounded(1, 255)).arg(random->bounded(256)).arg(random->bounded(1, 255));
         QTcpServer a, b;
-        a.listen(QHostAddress::LocalHost);
-        b.listen(QHostAddress::LocalHost);
+        a.listen(QHostAddress(host));
+        b.listen(QHostAddress(host));
         const auto port = a.serverPort();
-        backend = QStringLiteral("http://127.0.0.1:%1").arg(port);
-        origin = QStringLiteral("https://127.0.0.1:%1").arg(b.serverPort());
+        backend = QStringLiteral("http://%1:%2").arg(host).arg(port);
+        origin = QStringLiteral("https://%1:%2").arg(host).arg(b.serverPort());
         env = {QStringLiteral("PATH=/usr/bin"), QStringLiteral("HOME=") + home.path(), QStringLiteral("KY_DATA_DIR=") + home.path(),
-               QStringLiteral("KY_PORT=%1").arg(port), QStringLiteral("KY_HOST=127.0.0.1"), QStringLiteral("KY_APP_URL=") + origin,
+               QStringLiteral("KY_PORT=%1").arg(port), QStringLiteral("KY_HOST=") + host, QStringLiteral("KY_APP_URL=") + origin,
                QStringLiteral("PUSH_RELAY_URL="), QStringLiteral("APNS_RELAY_URL="), QStringLiteral("KY_SSO_ENABLED=false")};
     }
     ~TestServer() { stop(); }

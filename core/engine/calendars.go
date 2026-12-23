@@ -17,9 +17,13 @@ func (e *Engine) online(timeout time.Duration, f func(context.Context, *client) 
 	if api == nil {
 		return nil, errSignedOut
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := e.within(timeout)
 	defer cancel()
-	if err := f(ctx, api); err != nil {
+	err := f(ctx, api)
+	if ctx.Err() == context.Canceled { // it ended with the session, also when the server had said yes
+		return nil, errSignedOut
+	}
+	if err != nil {
 		if codeOf(err) == "offline" {
 			return nil, fail("offline", "This needs a connection to the server.")
 		}
@@ -73,11 +77,20 @@ func (e *Engine) createCalendar(p struct {
 func (e *Engine) updateCalendar(p struct {
 	ID string `json:"id"`
 	calendarBody
+	Was calendarBody `json:"was"` // the name and colour the person started from
 }) (any, error) {
 	if err := p.check(); err != nil {
 		return nil, err
 	}
-	p.Components = nil
+	// Only what the person changed is sent. A calendar has no version on the server, so it is read
+	// first: a name or colour given on another device meanwhile is not overwritten.
+	edit := map[string]string{}
+	if p.Name != p.Was.Name {
+		edit["name"] = p.Name
+	}
+	if p.Color != p.Was.Color {
+		edit["color"] = p.Color
+	}
 	e.mu.Lock()
 	if e.demo != nil {
 		defer e.mu.Unlock()
@@ -92,7 +105,21 @@ func (e *Engine) updateCalendar(p struct {
 		return nil, err
 	}
 	return e.online(time.Minute, func(ctx context.Context, api *client) error {
-		_, err := api.do(ctx, http.MethodPatch, "/api/calendars/"+url.PathEscape(p.ID), nil, "", p.calendarBody, nil)
+		if len(edit) == 0 {
+			return nil
+		}
+		list, _, err := e.readCalendars(ctx, api)
+		if err != nil {
+			return err
+		}
+		for _, c := range list {
+			_, name := edit["name"]
+			_, color := edit["color"]
+			if c.ID == p.ID && (name && c.Name != p.Was.Name || color && c.Color != p.Was.Color) {
+				return errChanged
+			}
+		}
+		_, err = api.do(ctx, http.MethodPatch, "/api/calendars/"+url.PathEscape(p.ID), nil, "", edit, nil)
 		return err
 	})
 }
@@ -160,15 +187,23 @@ func (e *Engine) subscribe(p struct {
 		long.http = &h
 		_, err := long.do(ctx, http.MethodPost, "/api/subscriptions", nil, "",
 			map[string]string{"url": link, "name": p.Name, "color": p.Color}, nil)
-		return err
+		return badLink(err)
 	})
 }
 
 func (e *Engine) refreshSubscription(p idParam) (any, error) {
 	return e.online(150*time.Second, func(ctx context.Context, api *client) error {
 		_, err := api.do(ctx, http.MethodPost, "/api/calendars/"+url.PathEscape(p.ID)+"/refresh", nil, "", nil, nil)
-		return err
+		return badLink(err)
 	})
+}
+
+// badLink says in this app's words that the server could not use a calendar's link.
+func badLink(err error) error {
+	if codeOf(err) == "invalid" {
+		return fail("bad_link", "The server could not read a calendar at this link. Check that it is a public https:// link to a calendar.")
+	}
+	return err
 }
 
 // ImportReport is what the server did with a CSV file.
@@ -177,10 +212,6 @@ type ImportReport struct {
 	Duplicates   int    `json:"duplicates"`
 	SkippedCount int    `json:"skipped_count"`
 	Stopped      string `json:"stopped,omitempty"`
-	Skipped      []struct {
-		Line   int    `json:"line"`
-		Reason string `json:"reason"`
-	} `json:"skipped"`
 }
 
 const maxImport = 1 << 20
@@ -221,8 +252,13 @@ func (e *Engine) importCSV(p struct {
 		long.http = &h
 		_, err := long.do(ctx, http.MethodPost, "/api/calendars/"+url.PathEscape(p.ID)+"/import", q, "", raw, &report)
 		return err
-	}); err != nil {
+	}); codeOf(err) == "invalid" {
+		return nil, fail("bad_file", "This is not a calendar CSV file from Outlook or Google Calendar, or it has too many rows.")
+	} else if err != nil {
 		return nil, err
+	}
+	if report.Stopped != "" {
+		report.Stopped = "The server stopped before the end. Import the file again to finish; nothing is added twice."
 	}
 	return report, nil
 }

@@ -43,6 +43,33 @@ type viewAnswer struct {
 	Today   string `json:"today"`
 }
 
+// with is an obj with more in it.
+func with(o obj, more ...any) obj {
+	out := obj{}
+	for k, v := range o {
+		out[k] = v
+	}
+	for i := 0; i < len(more); i += 2 {
+		out[more[i].(string)] = more[i+1]
+	}
+	return out
+}
+
+// shown is ref with the version a page would show for it now.
+func shown(t *testing.T, e *Engine, ref obj) obj {
+	t.Helper()
+	return with(ref, "etag", call[Form](t, e, "event.edit", ref).ETag)
+}
+
+// save opens the event's form, changes it and saves it, as the editor does.
+func save(t *testing.T, e *Engine, ref obj, change func(*Fields)) {
+	t.Helper()
+	base := call[Form](t, e, "event.edit", ref)
+	f := base.Fields
+	change(&f)
+	call[any](t, e, "event.save", with(ref, "fields", f, "base", base))
+}
+
 func demoEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := New()
@@ -109,12 +136,13 @@ func (r refuse) RoundTrip(q *http.Request) (*http.Response, error) {
 func TestDemoRecurringEdits(t *testing.T) {
 	e := demoEngine(t)
 	ref := obj{"calendar": "demo-work", "uid": "demo-0", "scope": "this", "rid": "20261229T100000Z"}
-	f := call[Fields](t, e, "event.edit", ref)
+	base := call[Form](t, e, "event.edit", ref)
+	f := base.Fields
 	if f.Title != "Team sync" || f.Start != "2026-12-29T10:00:00Z" {
 		t.Fatalf("form %+v", f)
 	}
 	f.Title, f.Start, f.End = "Team sync (moved)", "2026-12-30T11:00:00Z", "2026-12-30T11:30:00Z"
-	call[any](t, e, "event.save", obj{"calendar": "demo-work", "uid": "demo-0", "scope": "this", "rid": "20261229T100000Z", "fields": f})
+	call[any](t, e, "event.save", obj{"calendar": "demo-work", "uid": "demo-0", "scope": "this", "rid": "20261229T100000Z", "fields": f, "base": base})
 	call[any](t, e, "event.delete", obj{"calendar": "demo-work", "uid": "demo-0", "scope": "this", "rid": "20270105T100000Z"})
 	got := titles(call[viewAnswer](t, e, "view", obj{"from": "2026-12-21", "days": 28}).Days)
 	for want, there := range map[string]bool{
@@ -140,14 +168,7 @@ func TestDemoRecurringEdits(t *testing.T) {
 func TestDemoRefusesBadEventsAndReadOnlyCalendars(t *testing.T) {
 	e := demoEngine(t)
 	good := obj{"title": "X", "start": "2026-12-23T09:00:00Z", "end": "2026-12-23T10:00:00Z", "zone": "Europe/London"}
-	with := func(k string, v any) obj {
-		o := obj{}
-		for a, b := range good {
-			o[a] = b
-		}
-		o[k] = v
-		return o
-	}
+	with := func(k string, v any) obj { return with(good, k, v) }
 	for name, p := range map[string]obj{
 		"no title":      {"calendar": "demo-work", "fields": with("title", "  ")},
 		"end first":     {"calendar": "demo-work", "fields": with("end", "2026-12-22T10:00:00Z")},
@@ -191,7 +212,7 @@ func TestDemoInvitationAndTasks(t *testing.T) {
 	if l.Open[trip+1].UID != "demo-t4" || l.Open[trip+1].Depth != 1 || l.Open[trip].Subtasks != 1 {
 		t.Fatalf("subtask not under its parent: %+v", l.Open)
 	}
-	call[any](t, e, "task.save", obj{"calendar": "demo-tasks", "uid": "demo-t4", "fields": obj{"status": "COMPLETED"}})
+	call[any](t, e, "task.save", obj{"calendar": "demo-tasks", "uid": "demo-t4", "fields": obj{"status": "COMPLETED"}, "base": l.Open[trip+1]})
 	call[any](t, e, "task.save", obj{"calendar": "demo-tasks", "fields": obj{"title": "New", "due": "2026-12-20"}})
 	l = call[list](t, e, "tasks", obj{})
 	if l.Open[0].Title != "New" || !l.Open[0].Overdue || l.Open[0].Pending {
@@ -307,9 +328,11 @@ func seriesEngine(t *testing.T) *Engine {
 
 func TestUnsentEditsShowAtOnce(t *testing.T) {
 	e := seriesEngine(t)
-	f := call[Fields](t, e, "event.edit", obj{"calendar": "c", "uid": "s", "scope": "all"})
+	ref := obj{"calendar": "c", "uid": "s", "scope": "all"}
+	base := call[Form](t, e, "event.edit", ref)
+	f := base.Fields
 	f.Title, f.Start, f.End = "Later", "2026-12-22T11:00:00Z", "2026-12-22T11:30:00Z"
-	call[any](t, e, "event.save", obj{"calendar": "c", "uid": "s", "scope": "all", "fields": f})
+	call[any](t, e, "event.save", with(ref, "fields", f, "base", base))
 	v := call[viewAnswer](t, e, "view", obj{"from": "2026-12-22", "days": 4})
 	if got := titles(v.Days); len(got) != 3 || has(got, "2026-12-24 Later") {
 		t.Fatalf("a deleted occurrence came back: %v", got)
@@ -319,7 +342,7 @@ func TestUnsentEditsShowAtOnce(t *testing.T) {
 	}
 	// Now a new rule: the Calendar core expands it.
 	f.Repeat = Repeat{Freq: "weekly", Weekdays: []string{"TU", "TH"}}
-	call[any](t, e, "event.save", obj{"calendar": "c", "uid": "s", "scope": "all", "fields": f})
+	call[any](t, e, "event.save", with(ref, "fields", f, "base", call[Form](t, e, "event.edit", ref)))
 	got := titles(call[viewAnswer](t, e, "view", obj{"from": "2026-12-22", "days": 8}).Days)
 	if strings.Join(got, ",") != "2026-12-22 Later,2026-12-24 Later,2026-12-29 Later" {
 		t.Fatalf("new rule: %v", got)
@@ -334,11 +357,13 @@ func TestCustomRepeatIsKept(t *testing.T) {
 	for i := range e.state.Events {
 		e.state.Events[i].Repeat = Repeat{Freq: "custom"}
 	}
-	f := call[Fields](t, e, "event.edit", obj{"calendar": "c", "uid": "s", "scope": "all"})
+	ref := obj{"calendar": "c", "uid": "s", "scope": "all"}
+	base := call[Form](t, e, "event.edit", ref)
+	f := base.Fields
 	f.Title = "Renamed"
-	call[any](t, e, "event.save", obj{"calendar": "c", "uid": "s", "scope": "all", "fields": f})
+	call[any](t, e, "event.save", with(ref, "fields", f, "base", base))
 	f.AllDay, f.Start, f.End = true, "2026-12-22", "2026-12-23"
-	if _, err := try[any](e, "event.save", obj{"calendar": "c", "uid": "s", "scope": "all", "fields": f}); codeOf(err) != "custom_repeat" {
+	if _, err := try[any](e, "event.save", with(ref, "fields", f, "base", base)); codeOf(err) != "custom_repeat" {
 		t.Fatalf("all-day switch on a custom rule: %v", err)
 	}
 }
@@ -347,12 +372,12 @@ func TestDeletingAnUnsentEventSendsNothing(t *testing.T) {
 	e := seriesEngine(t)
 	f := obj{"title": "New", "start": "2026-12-23T12:00:00Z", "end": "2026-12-23T13:00:00Z", "zone": "Europe/London"}
 	uid := call[map[string]string](t, e, "event.save", obj{"calendar": "c", "fields": f})["uid"]
-	f["title"] = "Newer"
-	call[any](t, e, "event.save", obj{"calendar": "c", "uid": uid, "scope": "all", "fields": f})
+	ref := obj{"calendar": "c", "uid": uid, "scope": "all"}
+	save(t, e, ref, func(f *Fields) { f.Title = "Newer" })
 	if got := titles(call[viewAnswer](t, e, "view", obj{"from": "2026-12-23", "days": 1}).Days); !has(got, "2026-12-23 Newer") {
 		t.Fatalf("view %v", got)
 	}
-	call[any](t, e, "event.delete", obj{"calendar": "c", "uid": uid, "scope": "all"})
+	call[any](t, e, "event.delete", ref)
 	if n := len(e.state.Outbox); n != 0 {
 		t.Fatalf("%d changes left", n)
 	}
