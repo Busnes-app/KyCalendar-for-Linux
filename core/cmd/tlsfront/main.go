@@ -20,7 +20,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	cert, err := tlsfront.Certificate()
+	at, err := net.ResolveTCPAddr("tcp", os.Args[1])
+	if err != nil {
+		log.Fatal(err)
+	}
+	cert, err := tlsfront.Certificate(at.IP)
 	if err != nil {
 		log.Fatal(err)
 	}

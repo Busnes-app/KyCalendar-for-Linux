@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,13 +67,16 @@ func startServer(t *testing.T, extraEnv ...string) *server {
 		t.Skip("KYCAL_SERVER is not set: the real-server tests did not run")
 	}
 	t.Parallel() // each test has its own server, port and data folder
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	// The server takes a port number, not a listener, so another one could take the port first. An
+	// address of its own keeps it apart from every other test server on this machine.
+	host := fmt.Sprintf("127.%d.%d.%d", 1+rand.IntN(254), rand.IntN(256), 1+rand.IntN(254))
+	l, err := net.Listen("tcp", host+":0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	cert, err := tlsfront.Certificate()
+	cert, err := tlsfront.Certificate(net.IPv4(127, 0, 0, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,13 +84,13 @@ func startServer(t *testing.T, extraEnv ...string) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{bin: bin, origin: "https://" + front.Addr().String(), backend: fmt.Sprintf("http://127.0.0.1:%d", port), roots: x509.NewCertPool()}
+	s := &server{bin: bin, origin: "https://" + front.Addr().String(), backend: fmt.Sprintf("http://%s:%d", host, port), roots: x509.NewCertPool()}
 	s.roots.AddCert(cert.Leaf)
 	target, _ := url.Parse(s.backend)
 	go func() { _ = tlsfront.Serve(front, cert, target) }()
 	t.Cleanup(func() { front.Close() })
 	s.env = append([]string{"PATH=/usr/bin", "HOME=" + privateDir(t), "KY_DATA_DIR=" + privateDir(t), fmt.Sprintf("KY_PORT=%d", port),
-		"KY_HOST=127.0.0.1", "KY_APP_URL=" + s.origin, "PUSH_RELAY_URL=", "APNS_RELAY_URL=", "KY_SSO_ENABLED=false"}, extraEnv...)
+		"KY_HOST=" + host, "KY_APP_URL=" + s.origin, "PUSH_RELAY_URL=", "APNS_RELAY_URL=", "KY_SSO_ENABLED=false"}, extraEnv...)
 	for _, u := range []string{"sam", "alex"} {
 		c := exec.Command(bin, "create-user", "-username", u)
 		c.Env, c.Stdin = s.env, strings.NewReader(firstPassword+"\n")
@@ -229,8 +233,7 @@ func TestServerEventsTwoDevices(t *testing.T) {
 	f["repeat"], f["location"] = obj{"freq": "daily"}, "Room 1"
 	uid := call[map[string]string](t, a, "event.save", obj{"calendar": cal, "fields": f})["uid"]
 	// Edits made before the first one is sent follow the event to its server name.
-	f["title"] = "Daily standup"
-	call[any](t, a, "event.save", obj{"calendar": cal, "uid": uid, "scope": "all", "fields": f})
+	save(t, a, obj{"calendar": cal, "uid": uid, "scope": "all"}, func(f *Fields) { f.Title = "Daily standup" })
 	before := listed(t, a)
 	synced(t, a)
 	if after := listed(t, a); strings.Join(before, "|") != strings.Join(after, "|") {
@@ -244,8 +247,9 @@ func TestServerEventsTwoDevices(t *testing.T) {
 	// One occurrence moves, another goes.
 	view := call[viewAnswer](t, b, "view", obj{"from": dateIn(2), "days": 2})
 	move, drop := view.Days[0].Timed[0], view.Days[1].Timed[0]
-	call[any](t, b, "event.save", obj{"calendar": cal, "uid": move.UID, "rid": move.RecurrenceID, "scope": "this", "fields": timed("Moved", 2, 15)})
-	call[any](t, b, "event.delete", obj{"calendar": cal, "uid": drop.UID, "rid": drop.RecurrenceID, "scope": "this"})
+	one := obj{"calendar": cal, "uid": move.UID, "rid": move.RecurrenceID, "scope": "this"}
+	call[any](t, b, "event.save", with(one, "fields", timed("Moved", 2, 15), "base", call[Form](t, b, "event.edit", one)))
+	call[any](t, b, "event.delete", obj{"calendar": cal, "uid": drop.UID, "rid": drop.RecurrenceID, "scope": "this", "etag": drop.ETag})
 	before = listed(t, b)
 	synced(t, b)
 	if after := listed(t, b); strings.Join(before, "|") != strings.Join(after, "|") || !has(after, dateIn(2)+" Moved") || has(after, dateIn(3)+" Daily standup") {
@@ -254,13 +258,9 @@ func TestServerEventsTwoDevices(t *testing.T) {
 
 	// Device a still holds the old version and changes only the location: both edits live.
 	ref := obj{"calendar": cal, "uid": move.UID, "scope": "all"}
-	mine := call[Fields](t, a, "event.edit", ref)
-	theirs := call[Fields](t, b, "event.edit", ref)
-	theirs.Title = "Renamed on b"
-	call[any](t, b, "event.save", obj{"calendar": cal, "uid": move.UID, "scope": "all", "fields": theirs})
+	save(t, b, ref, func(f *Fields) { f.Title = "Renamed on b" })
 	synced(t, b)
-	mine.Location = "Room 9"
-	call[any](t, a, "event.save", obj{"calendar": cal, "uid": move.UID, "scope": "all", "fields": mine})
+	save(t, a, ref, func(f *Fields) { f.Location = "Room 9" })
 	if st := synced(t, a); len(st.Problems) != 0 {
 		t.Fatalf("problems %+v", st.Problems)
 	}
@@ -269,11 +269,11 @@ func TestServerEventsTwoDevices(t *testing.T) {
 	}
 
 	// A deletion never removes a version its device has not seen.
-	call[any](t, b, "event.delete", obj{"calendar": cal, "uid": move.UID, "scope": "all"})
+	call[any](t, b, "event.delete", shown(t, b, ref))
 	if st := synced(t, b); len(st.Problems) != 1 || !has(listed(t, b), dateIn(5)+" Renamed on b") {
 		t.Fatalf("stale delete: %+v %v", st.Problems, listed(t, b))
 	}
-	call[any](t, b, "event.delete", obj{"calendar": cal, "uid": move.UID, "scope": "all"})
+	call[any](t, b, "event.delete", shown(t, b, ref))
 	synced(t, b)
 	synced(t, a)
 	if got := listed(t, a); len(got) != 0 {
@@ -368,20 +368,20 @@ func TestServerTasksAndCalendars(t *testing.T) {
 		t.Fatalf("created: %+v", got.Open)
 	}
 	call[any](t, e, "task.save", obj{"calendar": list, "fields": obj{"title": "Tickets", "parent": got.Open[0].UID}})
-	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[0].UID, "fields": obj{"notes": "By train"}})
-	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[0].UID, "fields": obj{"priority": 5}})
+	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[0].UID, "fields": obj{"notes": "By train"}, "base": got.Open[0]})
+	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[0].UID, "fields": obj{"priority": 5}, "base": got.Open[0]})
 	synced(t, e)
 	got = call[tasks](t, e, "tasks", obj{})
 	if len(got.Open) != 2 || got.Open[1].Depth != 1 || got.Open[0].Notes != "By train" || got.Open[0].Priority != 5 {
 		t.Fatalf("subtask and edits: %+v", got.Open)
 	}
-	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[1].UID, "fields": obj{"status": "COMPLETED"}})
-	call[any](t, e, "task.delete", obj{"calendar": list, "uid": got.Open[0].UID})
+	call[any](t, e, "task.save", obj{"calendar": list, "uid": got.Open[1].UID, "fields": obj{"status": "COMPLETED"}, "base": got.Open[1]})
+	call[any](t, e, "task.delete", obj{"calendar": list, "uid": got.Open[0].UID, "etag": got.Open[0].ETag})
 	synced(t, e)
 	if got = call[tasks](t, e, "tasks", obj{}); len(got.Done) != 1 {
 		t.Fatalf("after completing: %+v", got)
 	}
-	call[Status](t, e, "calendar.update", obj{"id": list, "name": "Chores", "color": "#b5622f"})
+	call[Status](t, e, "calendar.update", obj{"id": list, "name": "Chores", "color": "#b5622f", "was": obj{"name": "Errands", "color": "#3f6fb5"}})
 	if c := e.state.calendar(list); c.Name != "Chores" || c.Color != "#b5622f" {
 		t.Fatalf("renamed: %+v", c)
 	}
@@ -428,9 +428,7 @@ func TestServerDaysOutsideTheWindow(t *testing.T) {
 		t.Fatalf("after fetching: %v %v", v.Covered, titles(v.Days))
 	}
 	ev := v.Days[10].Timed[0]
-	f := call[Fields](t, e, "event.edit", obj{"calendar": ev.CalendarID, "uid": ev.UID, "scope": "all"})
-	f.Title = "Far, renamed"
-	call[any](t, e, "event.save", obj{"calendar": ev.CalendarID, "uid": ev.UID, "scope": "all", "fields": f})
+	save(t, e, obj{"calendar": ev.CalendarID, "uid": ev.UID, "scope": "all"}, func(f *Fields) { f.Title = "Far, renamed" })
 	synced(t, e)
 	call[any](t, e, "fetch", month)
 	if got := titles(call[viewAnswer](t, e, "view", month).Days); !has(got, dateIn(500)+" Far, renamed") {

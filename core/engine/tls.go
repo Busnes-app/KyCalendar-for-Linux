@@ -77,6 +77,8 @@ func newHTTPClient(roots *x509.CertPool) *http.Client {
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 45 * time.Second,
 			IdleConnTimeout:       90 * time.Second,
+			// An answer's head has a limit of its own; its body has maxBody.
+			MaxResponseHeaderBytes: 256 << 10,
 			TLSClientConfig: &tls.Config{
 				MinVersion:       tls.VersionTLS12,
 				RootCAs:          roots,
