@@ -11,7 +11,8 @@ target_link_libraries(uitest PRIVATE kycalapp Qt6::Test)
 # Split so they run side by side: one process per screen shape, and one for the flows.
 set(_flows signIn eventLifeOnAPhone unsavedWorkIsNotLostByAccident focusedFieldStaysAboveTheKeyboard timeAndDatePickers
   tasksAndInvitations themesFollowTheBrand calendars overlaps leavingTheDemoLeavesNothing)
-set(_rules longLists enterFollowsTheButton serverTextIsOnlyText whatIsMissingIsSaid)
+set(_rules longLists enterFollowsTheButton serverTextIsOnlyText whatIsMissingIsSaid remindersNameNothingAtFirst aDraftIsNotDroppedInPassing
+  noScreenIsKeptForTheNextVersion)
 # A test that no list names would never run.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS uitest.cpp)
 file(STRINGS uitest.cpp _slots REGEX "^    void [A-Za-z]+\\(\\)$")

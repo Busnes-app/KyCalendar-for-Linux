@@ -13,22 +13,43 @@ C.ApplicationWindow {
     color: Theme.bg
     visible: false
     readonly property bool signedIn: !!App.status.signed_in
+    // The server ended the session: nothing of the account shows until somebody signs in again.
+    readonly property bool shut: signedIn && !!App.status.expired
+    onShutChanged: if (shut) toast.close()
 
     function say(text) { toast.text = text; toast.open() }
 
     Loader {
         anchors.fill: parent
         active: App.ready && !win.signedIn
-        sourceComponent: SignIn {}
+        sourceComponent: App.blocked ? blocked : signIn
     }
+    Component { id: signIn; SignIn {} }
+    Component { id: blocked; Blocked {} }
 
     // Reading the keyring and the offline copy takes a moment.
     C.BusyIndicator { anchors.centerIn: parent; running: !App.ready; visible: running; palette.dark: Theme.accent }
 
     // A new list, and so a new Account, whenever the account changes.
     Repeater {
+        id: accounts
         model: win.signedIn ? [App.account] : []
-        Account { anchors.fill: parent; onSaid: text => win.say(text) }
+        Account { anchors.fill: parent; visible: !win.shut; onSaid: text => { if (!win.shut) win.say(text) } }
+    }
+    Loader { anchors.fill: parent; active: win.shut; sourceComponent: Again { drafts: !!accounts.itemAt(0)?.unsaved } }
+
+    // Closing the window asks before it takes a draft along.
+    property bool closing: false
+    onClosing: close => {
+        if (!closing && accounts.itemAt(0)?.unsaved) { close.accepted = false; closeAsk.open() }
+    }
+    Confirm {
+        id: closeAsk
+        title: i18n("Close without saving?")
+        text: i18n("What you are writing has not been saved.")
+        action: i18n("Close without saving")
+        cancel: i18n("Keep editing")
+        onAccepted: { win.closing = true; win.close(); win.closing = false }
     }
     Connections {
         target: App

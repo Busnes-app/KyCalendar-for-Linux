@@ -2,10 +2,14 @@ package engine
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestStoreIsSealedAndBound(t *testing.T) {
@@ -167,5 +171,86 @@ func TestAFailedDeletionIsReported(t *testing.T) {
 	}
 	if err := s.remove(); err == nil {
 		t.Error("the file is still there and nobody was told")
+	}
+}
+
+// small lowers the size limit: the real one takes gigabytes of memory to reach.
+func small(t *testing.T) {
+	was := maxStore
+	maxStore = 1 << 20
+	t.Cleanup(func() { maxStore = was })
+}
+
+// What is larger than the app would read again is not written.
+func TestASaveThatWouldNotOpenIsRefused(t *testing.T) {
+	small(t)
+	s, err := openStore(t.TempDir(), "https://cal.example", "u1", newStoreKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newState()
+	st.Username = strings.Repeat("x", int(maxStore))
+	if s.save(st) == nil {
+		t.Error("it was written")
+	}
+	// And such a file is not even read.
+	if err := errors.Join(os.WriteFile(s.path, nil, 0o600), os.Truncate(s.path, maxStore+1)); err != nil {
+		t.Fatal(err)
+	}
+	was := readFile
+	defer func() { readFile = was }()
+	readFile = func(*os.File) ([]byte, error) { t.Error("it was read"); return nil, nil }
+	if _, err := s.load(); !errors.Is(err, errStore) {
+		t.Errorf("it opens: %v", err)
+	}
+}
+
+func TestAFolderOthersCanReplaceIsRefused(t *testing.T) {
+	base := t.TempDir()
+	// Whoever may write above the folder could put another one in its place.
+	for mode, fine := range map[os.FileMode]bool{0o755: true, 0o775: false, 0o757: false, 0o777 | os.ModeSticky: true} {
+		above := filepath.Join(base, mode.String())
+		if err := errors.Join(os.Mkdir(above, 0o700), os.Chmod(above, mode)); err != nil {
+			t.Fatal(err)
+		}
+		mine := ownGroup
+		ownGroup = func(uint32) bool { return false }
+		_, _, err := lockFolder(filepath.Join(above, "x", "data"))
+		ownGroup = mine
+		if (err == nil) != fine {
+			t.Errorf("%v above: %v", mode, err)
+		}
+	}
+}
+
+// A copy that does not open gets a name of its own, also the second one in the same second.
+func TestAnUnreadableCopyIsPutAside(t *testing.T) {
+	s, err := openStore(t.TempDir(), "https://cal.example", "u1", newStoreKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, text := range []string{"one", "two"} {
+		if err := os.WriteFile(s.path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.load(); !errors.Is(err, errStore) {
+			t.Fatalf("it opens: %v", err)
+		}
+		if err := s.setAside(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var held []string
+	for _, f := range s.aside() {
+		raw, _ := os.ReadFile(f)
+		held = append(held, string(raw))
+	}
+	slices.Sort(held)
+	if !slices.Equal(held, []string{"one", "two"}) {
+		t.Errorf("put aside: %v", held)
+	}
+	if err := s.removeAll(); err != nil || len(s.aside()) != 0 {
+		t.Errorf("signing out: %v, left %v", err, s.aside())
 	}
 }

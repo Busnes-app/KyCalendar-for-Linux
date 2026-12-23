@@ -12,6 +12,13 @@ C.Popup {
     property string error
     property bool busy: false
     property bool dirty: false
+    // An ended session hides what is open. It opens again as it was, with everything typed.
+    property bool held: false
+    readonly property bool shut: !!App.status.expired
+    onShutChanged: {
+        if (shut && visible) { held = true; close() }
+        else if (!shut && held) { held = false; open() }
+    }
     default property alias content: column.data
     signal acted()
     readonly property bool phone: parent ? parent.width < 700 || parent.height < 500 : true
@@ -30,8 +37,10 @@ C.Popup {
 
     // The button and the Enter key follow one rule.
     function act() { if (visible && action && !busy) acted() }
+    // Over and done with, also when an ended session has hidden it meanwhile.
+    function finish() { held = false; close() }
     function leave() {
-        if (dirty) discard.open(); else close()
+        if (dirty) discard.open(); else finish()
     }
     function reveal() {
         const it = s.parent?.Window.activeFocusItem
@@ -84,6 +93,6 @@ C.Popup {
         title: i18n("Discard your changes?")
         action: i18n("Discard")
         cancel: i18n("Keep editing")
-        onAccepted: s.close()
+        onAccepted: s.finish()
     }
 }

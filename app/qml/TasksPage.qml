@@ -25,7 +25,7 @@ Item {
     component Row: Tpl.Button {
         id: r
         required property var modelData
-        readonly property bool details: !!modelData.pending || !!modelData.rrule || (modelData.subtasks ?? 0) > 0 || !finished && (!!modelData.due || modelData.priority > 0 && modelData.priority < 5)
+        readonly property bool details: !!modelData.pending || !!modelData.stale || !!modelData.rrule || (modelData.subtasks ?? 0) > 0 || !finished && (!!modelData.due || modelData.priority > 0 && modelData.priority < 5)
         readonly property bool finished: modelData.status === "COMPLETED"
         objectName: "task-" + modelData.title
         width: ListView.view ? ListView.view.width - 24 : 100
@@ -72,6 +72,7 @@ Item {
                     T { visible: (r.modelData.subtasks ?? 0) > 0; text: i18n("%1 of %2 done", r.modelData.subtasks_done ?? 0, r.modelData.subtasks ?? 0); font.pixelSize: 13 }
                     T { visible: !!r.modelData.rrule; text: i18n("Repeats"); font.pixelSize: 13 }
                     T { visible: !!r.modelData.pending; text: i18n("Not sent yet"); font.pixelSize: 13; color: Theme.inkMuted }
+                    T { visible: !!r.modelData.stale; text: i18n("May be out of date"); font.pixelSize: 13; color: Theme.inkMuted }
                 }
             }
         }

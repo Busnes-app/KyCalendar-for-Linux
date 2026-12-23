@@ -159,6 +159,8 @@ Item {
         id: jump
         objectName: "jump"
         property date month
+        readonly property bool shut: !!App.status.expired
+        onShutChanged: if (shut) close()
         parent: C.Overlay.overlay
         anchors.centerIn: parent
         modal: true

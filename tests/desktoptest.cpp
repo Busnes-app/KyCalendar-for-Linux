@@ -1,11 +1,13 @@
 // The app's side of the desktop's services, the keyring and notifications, against stand-ins on a
 // private bus. scripts/desktop-test.sh runs it.
 #include "Backend.h"
+#include "Background.h"
 #include "Reminders.h"
 #include "SecretStore.h"
 
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -74,6 +76,71 @@ private Q_SLOTS:
         QTRY_COMPARE(opened.size(), 1);
         b.signOut();
         QTRY_COMPARE(shown(), QStringList());
+    }
+
+    // What the desktop is given, and so what a locked screen can show: how soon. The rest only after a yes.
+    void aLockedScreenLearnsNothing()
+    {
+        if (qEnvironmentVariableIsSet("NO_KEYRING"))
+            QSKIP("no desktop stand-in in this run");
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        const auto shown = [&] { return QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value().join(QLatin1Char('\n')); };
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        SecretStore secrets;
+        Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready());
+        b.startDemo();
+        QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
+        Reminders reminders(&b);
+        reminders.check(); // from now on
+        for (const bool details : {false, true}) {
+            b.setSetting(QStringLiteral("reminders/details"), details);
+            const auto at = QDateTime::currentDateTimeUtc().addSecs(602); // due in a moment
+            const auto title = details ? QStringLiteral("Oncology, second") : QStringLiteral("Oncology");
+            bool saved = false;
+            b.run(QStringLiteral("event.save"), {{QStringLiteral("calendar"), QStringLiteral("demo-work")},
+                {QStringLiteral("fields"), QJsonObject{{QStringLiteral("title"), title}, {QStringLiteral("location"), QStringLiteral("Ward 7")}, {QStringLiteral("zone"), QStringLiteral("UTC")},
+                    {QStringLiteral("start"), at.toString(Qt::ISODate)}, {QStringLiteral("end"), at.addSecs(3600).toString(Qt::ISODate)}}}}, [&](const QJsonObject &a) { saved = a.contains(QLatin1String("ok")); });
+            QTRY_VERIFY(saved);
+const auto wanted = details ? title : QStringLiteral("Event in 10 minutes");
+            for (int i = 0; i < 40 && !shown().contains(wanted); ++i) {
+                reminders.check();
+                QTest::qWait(200);
+            }
+            QVERIFY2(shown().contains(wanted), qPrintable(shown()));
+            QCOMPARE(shown().contains(QStringLiteral("Oncology")) || shown().contains(QStringLiteral("Ward 7")), details);
+        }
+        b.signOut();
+        QTRY_COMPARE(shown(), QString());
+    }
+
+    // A desktop that never answers does not keep the switch for ever, and only the newest question counts.
+    void theBackgroundSwitchComesBack()
+    {
+        if (qEnvironmentVariableIsSet("NO_KEYRING"))
+            QSKIP("no desktop stand-in in this run");
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Background"));
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        Background background(&settings, nullptr, 400);
+        background.request(true);
+        QVERIFY(background.busy());
+        QTRY_VERIFY(!background.busy());
+        QVERIFY(!background.enabled() && !background.error().isEmpty());
+        background.request(true);
+        QVERIFY(background.error().isEmpty());
+        desktop.call(QStringLiteral("Answer"), 1, true); // to the first question: too late
+        QTest::qWait(100);
+        QVERIFY(background.busy() && !background.enabled());
+        desktop.call(QStringLiteral("Answer"), 0, true);
+        QTRY_VERIFY(!background.busy());
+        QVERIFY(background.enabled() && background.error().isEmpty());
+        // Turning it off needs nobody's yes.
+        background.request(false);
+        QTRY_VERIFY(!background.busy());
+        QVERIFY(!background.enabled() && background.error().isEmpty());
     }
 };
 

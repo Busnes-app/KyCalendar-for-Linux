@@ -23,6 +23,8 @@ Tpl.Button {
     contentItem: T { id: words; leftPadding: 12; rightPadding: 6; text: b.none || U.fullDay(b.date); color: Theme.inkStrong; font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13 }
     C.Popup {
         id: pop
+        readonly property bool shut: !!App.status.expired
+        onShutChanged: if (shut) close()
         parent: C.Overlay.overlay
         anchors.centerIn: parent
         modal: true

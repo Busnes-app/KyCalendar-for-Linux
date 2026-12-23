@@ -48,6 +48,8 @@ Tpl.Button {
     }
     C.Popup {
         id: pop
+        readonly property bool shut: !!App.status.expired
+        onShutChanged: if (shut) close()
         parent: C.Overlay.overlay
         anchors.centerIn: parent
         modal: true

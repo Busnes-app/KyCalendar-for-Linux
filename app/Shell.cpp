@@ -43,6 +43,9 @@ public:
 
 void Shell::prepare()
 {
+    // Qt keeps compiled screens in the user's cache and tells old ones by the program's date. In a Flatpak
+    // every file has the same date, so an update would go on showing the screens from before.
+    qputenv("QML_DISK_CACHE", "aot");
     // Identifiers first: they pick the data, settings and D-Bus names. Only the display name is
     // the product's.
     QCoreApplication::setApplicationName(QString::fromLatin1(kAppName));

@@ -13,7 +13,7 @@ Tpl.CheckBox {
     focusPolicy: Qt.StrongFocus
     checked: entry.visible
     Accessible.name: entry.name
-    onToggled: App.call("calendar.show", { id: entry.id, visible: checked }, null)
+    onToggled: App.call("calendar.show", { id: entry.id, visible: checked }, (ok, err) => { if (err) { checked = Qt.binding(() => entry.visible); App.trouble(err.message) } })
     background: Rectangle { radius: 10; color: b.hovered ? Theme.panelHover : "transparent"; border.width: b.visualFocus ? 2 : 0; border.color: Theme.accent }
     indicator: Rectangle {
         readonly property color tone: b.entry.color || Theme.accent
