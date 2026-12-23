@@ -15,7 +15,7 @@ Checked against KyCalendar-for-Android `origin/HEAD` and KyCalendar 2a57a52 on 2
 | Invitations and answers | Done | One answer for a whole series |
 | Guests | Done | When the server can send mail |
 | Free/busy, rooms, meeting polls, booking pages | Missing | |
-| Reminders | Done | One setting for all events; tasks bring their own |
+| Reminders | Done | One setting for all events; tasks bring their own. They name nothing until you choose it, because a locked screen shows them |
 | Reminders with the window closed | Partial | Through the Background portal; not tried on a phone |
 | Push | Missing | The app syncs when opened, when the network returns, and every five minutes while it runs |
 | Encrypted offline copy, offline edits, merge | Done | 92 days back, 300 ahead; other months need a connection |

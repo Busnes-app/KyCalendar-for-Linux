@@ -10,12 +10,17 @@ The first version.
 - Events with repeats, guests and notes; change or delete one of a series or all of it.
 - Tasks with due dates, steps, priorities, repeats and reminders.
 - Invitations: answer yes, maybe or no.
-- Reminders as desktop notifications, with the window closed too if you allow it.
+- Reminders as desktop notifications, with the window closed too if you allow it. They say how soon and
+  not what, until you choose to see titles and places.
 - An encrypted offline copy. Changes made offline are sent later, and merged with changes made
   elsewhere.
 - An event, task or calendar changed elsewhere while you edit it is never overwritten unseen: the app
   merges, or shows both and lets you decide.
-- Entries that cannot be read, a lost offline copy and a sign-out that did not finish are said.
+- A change is saved when it is on the disk; if it cannot be, the form stays open and says so. An offline
+  copy that cannot be opened is put aside and not written over.
+- When the server's answer to a new event or task is lost, the app asks you instead of making a second one.
+- Entries that cannot be read and a sign-out that did not finish are said.
+- An ended session closes the calendar until you sign in again. Drafts and unsent changes are kept.
 - Calendars and task lists: add, change, hide, delete; subscribe to a link; import CSV files.
 - Try demo, with sample events and no account.
 - The suite's themes in light and dark; Heather in Krotri Calendar, Busnes in KyCalendar.

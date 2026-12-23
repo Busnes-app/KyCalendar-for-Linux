@@ -28,8 +28,20 @@ Only the newest version gets fixes.
   to disk. The app says so.
 - **The offline copy** is sealed with AES-256-GCM and bound to its server and user, in a folder only
   you can open. Signing out deletes it and the entry in the keyring, and ends the session on the
-  server. If any of the three fails the app says so, and a sign-out cut short goes on at the next
-  start.
+  server. That you are leaving is written down before anything is touched, "removed" is said only
+  after looking, and if a part fails the app says so. A sign-out cut short goes on at the next start.
+- **What you did counts as saved when it is on the disk,** and only then does the app say so. When the
+  disk takes nothing the form stays open with what you typed. A copy that cannot be opened is never
+  written over: a passing error stops the app with a message, and a damaged copy is put aside and you
+  are told. One running app has the folder; a second start shows the first one's window.
+- **A new event or task whose answer was lost.** The server offers no way to recognise it for certain.
+  The app never sends it a second time on a guess, and never takes an entry with the same title and
+  time for it: it asks you.
+- **An ended session closes the calendar,** also after a restart, until you sign in again. The server
+  gives one answer for every reason, so the app names none. Changes not sent yet stay sealed on the
+  device until you sign in or sign out.
+- **Reminders** say only how soon something is ("Event in 10 minutes"), because a locked screen shows
+  them too. Titles and places appear after you choose that in Settings.
 - **Your changes and other people's.** Every change names the version you were looking at. One made
   to a newer version is merged where different parts changed, and otherwise given back to you. The
   exception is a calendar's own name and colour, for which the server has no versions: the app looks
@@ -43,7 +55,7 @@ Only the newest version gets fixes.
   self-hosted form, however it is spelled, and takes the password field away.
 - **What a server sends** is untrusted: sizes are bounded, text is shown as plain text, links open
   only when they are `https://`, and errors are told in the app's own words. Entries the app cannot
-  read are counted and shown as such.
+  read are counted, and an older version that could be read stays, marked as such.
 
 ## What it does not protect against
 
@@ -56,7 +68,7 @@ Only the newest version gets fixes.
 - An older offline copy put back in place of the newest, by someone who can write to your files, is
   not noticed. The next sync corrects it. Unsent changes in it may be sent again.
 - Go and Qt keep passwords and keys in memory that this app cannot wipe.
-- An account that an administrator has disabled looks like an ended session to this app: it asks you
-  to sign in again and keeps the offline copy until you sign out.
+- An account that an administrator has disabled or signed out looks like any ended session: the
+  calendar is closed, and the sealed copy stays on the device until somebody signs in or out.
 - A certificate authority your system trusts can vouch for a false server. Certificates are not
   pinned.
