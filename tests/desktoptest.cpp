@@ -96,7 +96,8 @@ private Q_SLOTS:
         Reminders reminders(&b);
         reminders.check(); // from now on
         for (const bool details : {false, true}) {
-            b.setSetting(QStringLiteral("reminders/details"), details);
+            if (details) // the first round is what somebody gets who never chose
+                b.setSetting(QStringLiteral("reminders/details"), true);
             const auto at = QDateTime::currentDateTimeUtc().addSecs(602); // due in a moment
             const auto title = details ? QStringLiteral("Oncology, second") : QStringLiteral("Oncology");
             bool saved = false;
@@ -104,7 +105,7 @@ private Q_SLOTS:
                 {QStringLiteral("fields"), QJsonObject{{QStringLiteral("title"), title}, {QStringLiteral("location"), QStringLiteral("Ward 7")}, {QStringLiteral("zone"), QStringLiteral("UTC")},
                     {QStringLiteral("start"), at.toString(Qt::ISODate)}, {QStringLiteral("end"), at.addSecs(3600).toString(Qt::ISODate)}}}}, [&](const QJsonObject &a) { saved = a.contains(QLatin1String("ok")); });
             QTRY_VERIFY(saved);
-const auto wanted = details ? title : QStringLiteral("Event in 10 minutes");
+            const auto wanted = details ? title : QStringLiteral("Event in 10 minutes");
             for (int i = 0; i < 40 && !shown().contains(wanted); ++i) {
                 reminders.check();
                 QTest::qWait(200);
