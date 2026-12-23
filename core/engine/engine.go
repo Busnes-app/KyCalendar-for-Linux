@@ -1,0 +1,847 @@
+// Package engine is Krotri Calendar's UI-free core on Linux: sign-in, the encrypted offline
+// store, the queue of unsent changes, sync, demo data and view layout. Calendar's own formats
+// and recurrence rules come from KyCalendar's exported client core (mobile), never from here.
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/mail"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	_ "time/tzdata" // zone rules never depend on the machine's copy
+)
+
+const maxRange = 400 * 24 * time.Hour // the server's own limit on one events request
+
+// Engine is one running app. Its methods may be called from any thread.
+type Engine struct {
+	mu      sync.Mutex
+	syncing sync.Mutex
+
+	now    func() time.Time
+	http   *http.Client
+	signIn SignIn
+
+	dir     string
+	viewer  *time.Location
+	state   *State // nil while signed out
+	session *Session
+	store   *store // nil: the session is kept in memory only
+	key     []byte
+	demo    *demo
+	expired bool // the server ended the session; the offline copy stays readable
+	offline bool
+	saveErr bool
+	extra   map[string][]Event // months outside the window, kept in memory only
+	sending int64              // the queued change on the wire, 0 for none
+	seen    time.Time          // reminders are answered up to here
+	left    int                // counts accounts left behind: a late answer for one is dropped
+	stop    context.CancelFunc // ends the running sync
+}
+
+func New() *Engine {
+	return &Engine{now: time.Now, http: newHTTPClient(nil), signIn: passwordSignIn{}, viewer: time.UTC}
+}
+
+// Call runs one method on JSON and answers {"ok": …} or {"error": {code, message}}.
+func (e *Engine) Call(method string, params []byte) (answer []byte) {
+	defer func() {
+		if recover() != nil { // a bug must not take the app down, nor leak detail
+			answer = mustJSON(map[string]any{"error": fail("internal", "Something went wrong.")})
+		}
+	}()
+	h, ok := methods[method]
+	if !ok {
+		return mustJSON(map[string]any{"error": fail("internal", "Unknown method.")})
+	}
+	if len(params) == 0 {
+		params = []byte("{}")
+	}
+	out, err := h(e, params)
+	if err != nil {
+		var known *Error
+		if !errors.As(err, &known) {
+			known = fail("internal", "Something went wrong.")
+		}
+		return mustJSON(map[string]any{"error": known})
+	}
+	return mustJSON(map[string]any{"ok": out})
+}
+
+type handler func(*Engine, []byte) (any, error)
+
+// method adapts a typed function: its parameters are decoded once, here at the boundary.
+func method[P any](f func(*Engine, P) (any, error)) handler {
+	return func(e *Engine, raw []byte) (any, error) {
+		var p P
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fail("bad_request", "The request was not understood.")
+		}
+		return f(e, p)
+	}
+}
+
+type none struct{}
+
+var methods map[string]handler
+
+func init() {
+	methods = map[string]handler{
+		"init":               method((*Engine).start),
+		"status":             method(func(e *Engine, _ none) (any, error) { return e.status(), nil }),
+		"signin":             method((*Engine).doSignIn),
+		"server.check":       method((*Engine).checkServer),
+		"resume":             method((*Engine).resume),
+		"signout":            method((*Engine).signOut),
+		"memory_only":        method((*Engine).keepInMemory),
+		"demo":               method((*Engine).startDemo),
+		"zone":               method((*Engine).setZone),
+		"sync":               method((*Engine).sync),
+		"view":               method((*Engine).view),
+		"fetch":              method((*Engine).fetchRange),
+		"calendar.show":      method((*Engine).showCalendar),
+		"calendar.create":    method((*Engine).createCalendar),
+		"calendar.update":    method((*Engine).updateCalendar),
+		"calendar.delete":    method((*Engine).deleteCalendar),
+		"calendar.subscribe": method((*Engine).subscribe),
+		"calendar.refresh":   method((*Engine).refreshSubscription),
+		"calendar.import":    method((*Engine).importCSV),
+		"event.edit":         method((*Engine).editForm),
+		"event.save":         method((*Engine).saveEvent),
+		"event.delete":       method((*Engine).deleteEvent),
+		"event.rsvp":         method((*Engine).rsvp),
+		"invitations":        method((*Engine).invitations),
+		"tasks":              method((*Engine).tasks),
+		"task.save":          method((*Engine).saveTask),
+		"task.delete":        method((*Engine).deleteTask),
+		"problem.dismiss":    method((*Engine).dismissProblem),
+		"reminders":          method((*Engine).reminders),
+	}
+}
+
+func (e *Engine) start(p struct {
+	Dir  string `json:"dir"`
+	Zone string `json:"zone"`
+}) (any, error) {
+	e.mu.Lock()
+	e.dir = p.Dir
+	e.mu.Unlock()
+	if _, err := e.setZone(zoneParam{p.Zone}); err != nil {
+		return nil, err
+	}
+	return e.status(), nil
+}
+
+type zoneParam struct {
+	Zone string `json:"zone"`
+}
+
+func (e *Engine) setZone(p zoneParam) (any, error) {
+	loc, err := time.LoadLocation(p.Zone)
+	if err != nil || p.Zone == "" || p.Zone == "Local" {
+		loc = time.UTC
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.viewer = loc
+	return map[string]string{"zone": loc.String()}, nil
+}
+
+// Status is what every screen needs to know at once.
+type Status struct {
+	SignedIn    bool           `json:"signed_in"`
+	Demo        bool           `json:"demo"`
+	Hosted      bool           `json:"hosted"`
+	Expired     bool           `json:"expired"`
+	Offline     bool           `json:"offline"`
+	MemoryOnly  bool           `json:"memory_only"`
+	SaveFailed  bool           `json:"save_failed"`
+	Scheduling  bool           `json:"scheduling"`
+	Origin      string         `json:"origin"`
+	Username    string         `json:"username"`
+	Email       string         `json:"email"`
+	Zone        string         `json:"zone"`
+	LastSync    string         `json:"last_sync"`
+	Pending     int            `json:"pending"`
+	Sealed      int            `json:"sealed"`
+	Invitations int            `json:"invitations"`
+	Calendars   []CalendarView `json:"calendars"`
+	Problems    []Problem      `json:"problems"`
+}
+
+type CalendarView struct {
+	Calendar
+	Visible  bool `json:"visible"`
+	Writable bool `json:"writable"`
+	Events   bool `json:"events"`
+	Tasks    bool `json:"tasks"`
+}
+
+func (e *Engine) status() Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.statusLocked()
+}
+
+func (e *Engine) statusLocked() Status {
+	s := Status{Hosted: hosted, Zone: e.viewer.String(), Calendars: []CalendarView{}, Problems: []Problem{}}
+	st := e.state
+	if st == nil {
+		return s
+	}
+	s.SignedIn, s.Demo, s.Expired, s.Offline = true, e.demo != nil, e.expired, e.offline
+	s.MemoryOnly, s.SaveFailed = e.demo == nil && e.store == nil, e.saveErr
+	s.Origin, s.Username, s.Email = st.Origin, st.Username, st.Email
+	s.Scheduling, s.Pending, s.Sealed = st.Scheduling, len(st.Outbox), st.Sealed
+	if !st.LastSync.IsZero() {
+		s.LastSync = st.LastSync.In(e.viewer).Format(time.RFC3339)
+	}
+	for _, c := range st.Calendars {
+		s.Calendars = append(s.Calendars, CalendarView{Calendar: c, Visible: !st.Hidden[c.ID],
+			Writable: c.writable(), Events: c.holds("VEVENT"), Tasks: c.holds("VTODO")})
+	}
+	s.Problems = append(s.Problems, st.Problems...)
+	for _, ev := range e.invitationsLocked() {
+		if ev.MyStatus == "NEEDS-ACTION" {
+			s.Invitations++
+		}
+	}
+	return s
+}
+
+// Secret is what the UI keeps in the Secret Service: the session and the offline store's key.
+type Secret struct {
+	Session  *Session `json:"session"`
+	StoreKey []byte   `json:"store_key"`
+}
+
+// doSignIn signs in and answers the secret to keep. persist is false when there is no Secret
+// Service: then nothing is written to disk.
+func (e *Engine) doSignIn(p struct {
+	Credentials
+	Persist bool `json:"persist"`
+}) (any, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	e.mu.Lock()
+	left := e.left
+	e.mu.Unlock()
+	s, err := e.signIn.SignIn(ctx, e.http, p.Credentials)
+	if err != nil {
+		return nil, err
+	}
+	defer e.quiet()()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.left != left { // signed out, or in as someone else, while this was on its way
+		go e.logOut(s)
+		return nil, errSignedOut
+	}
+	same := e.demo == nil && e.state != nil && e.state.Origin == s.Origin && e.state.UserID == s.UserID
+	if !same {
+		if e.demo == nil && e.state != nil {
+			if e.store != nil {
+				_ = e.store.remove()
+			}
+		}
+		e.reset()
+		e.key = newStoreKey()
+	}
+	e.session, e.expired, e.offline = s, false, false
+	if err := e.attach(p.Persist); err != nil {
+		return nil, err
+	}
+	// A copy: signing out wipes the engine's own key while this answer may still be on its way.
+	kept := *s
+	return map[string]any{"changed": !same, "secret": Secret{Session: &kept, StoreKey: slices.Clone(e.key)}}, nil
+}
+
+// checkServer looks at an address while it is being typed, before any password is.
+func (e *Engine) checkServer(p struct {
+	Origin string `json:"origin"`
+}) (any, error) {
+	origin, err := normalizeOrigin(p.Origin)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"origin": origin}, nil
+}
+
+// attach opens the account's store and loads its offline copy.
+func (e *Engine) attach(persist bool) error {
+	s := e.session
+	if persist && e.dir != "" {
+		st, err := openStore(e.dir, s.Origin, s.UserID, e.key)
+		if err != nil {
+			return fail("store", "The offline copy could not be opened.")
+		}
+		e.store = st
+		if e.state == nil {
+			// An unreadable copy (another key, or damage) is replaced by a fresh sync.
+			e.state, _ = st.load()
+		}
+	}
+	if e.state == nil {
+		e.state = newState()
+	}
+	e.state.Origin, e.state.UserID, e.state.Username, e.state.Email = s.Origin, s.UserID, s.Username, s.Email
+	e.seen = e.now()
+	e.save()
+	return nil
+}
+
+func (e *Engine) resume(p struct {
+	Secret Secret `json:"secret"`
+}) (any, error) {
+	s := p.Secret.Session
+	if s == nil || s.Cookie == "" || s.UserID == "" || len(p.Secret.StoreKey) != storeKeySize {
+		return nil, fail("signed_out", "Sign in to continue.")
+	}
+	if _, err := normalizeOrigin(s.Origin); err != nil {
+		return nil, fail("signed_out", "Sign in to continue.")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reset()
+	e.session, e.key = s, slices.Clone(p.Secret.StoreKey)
+	if err := e.attach(true); err != nil {
+		return nil, err
+	}
+	return e.statusLocked(), nil
+}
+
+// reset forgets everything in memory. The caller holds mu.
+func (e *Engine) reset() {
+	clear(e.key)
+	e.left++
+	e.state, e.session, e.store, e.key, e.demo, e.extra = nil, nil, nil, nil, nil, nil
+	e.expired, e.offline, e.saveErr = false, false, false
+}
+
+// quiet ends a running sync and keeps the next one from starting until the returned function is
+// called: a sync writes to the account it started with.
+func (e *Engine) quiet() (release func()) {
+	e.mu.Lock()
+	stop := e.stop
+	e.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	e.syncing.Lock()
+	return e.syncing.Unlock
+}
+
+// logOut ends a session on the server, and reports whether it is over there.
+func (e *Engine) logOut(s *Session) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	own := *s
+	_, err := (&client{http: e.http, origin: s.Origin, session: &own}).do(ctx, http.MethodPost, "/api/auth/logout", nil, "", nil, nil)
+	return err == nil || statusOf(err) == http.StatusUnauthorized
+}
+
+// signOut ends the server's session when it can be reached, then deletes the offline copy.
+func (e *Engine) signOut(none) (any, error) {
+	defer e.quiet()() // a running sync must not write the store back
+	e.mu.Lock()
+	s := e.session
+	e.mu.Unlock()
+	ended := s == nil || e.logOut(s)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.store != nil {
+		if err := e.store.remove(); err != nil {
+			return nil, fail("store", "The offline copy could not be deleted.")
+		}
+	}
+	e.reset()
+	return map[string]bool{"server_session_ended": ended}, nil
+}
+
+// keepInMemory drops the offline copy but not the session: its key could not be kept safely.
+func (e *Engine) keepInMemory(none) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.store != nil {
+		if err := e.store.remove(); err != nil {
+			return nil, fail("store", "The offline copy could not be deleted.")
+		}
+		e.store, e.saveErr = nil, false
+	}
+	return e.statusLocked(), nil
+}
+
+func (e *Engine) save() {
+	if e.store != nil {
+		e.saveErr = e.store.save(e.state) != nil
+	}
+}
+
+var errSignedOut = fail("signed_out", "Sign in to continue.")
+
+// between lists occurrences in [from, to) with unsent changes applied. The caller holds mu.
+func (e *Engine) between(from, to time.Time) []Event {
+	if e.demo != nil {
+		return e.demo.expand(from, to, e.viewer)
+	}
+	events := slices.Clone(e.state.Events)
+	seen := map[[4]string]bool{}
+	key := func(ev *Event) [4]string { return [4]string{ev.CalendarID, ev.UID, ev.RecurrenceID, ev.Start} }
+	for i := range events {
+		seen[key(&events[i])] = true
+	}
+	for _, month := range e.extra {
+		for i := range month {
+			if k := key(&month[i]); !seen[k] {
+				seen[k] = true
+				events = append(events, month[i])
+			}
+		}
+	}
+	return overlay(events, e.state.Outbox, e.state.Email, from, to, e.viewer, e.now())
+}
+
+func (e *Engine) view(p struct {
+	From       string `json:"from"`
+	Days       int    `json:"days"`
+	MinMinutes int    `json:"min_minutes"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	first, err := time.ParseInLocation(time.DateOnly, p.From, e.viewer)
+	if err != nil || p.Days < 1 || p.Days > 100 {
+		return nil, fail("bad_request", "The dates were not understood.")
+	}
+	to := first.AddDate(0, 0, p.Days)
+	events := slices.DeleteFunc(e.between(first, to), func(ev Event) bool { return e.state.Hidden[ev.CalendarID] })
+	days := layoutDays(events, first, p.Days, p.MinMinutes, e.viewer, func(ev *Event) (string, string) {
+		c := e.state.calendar(ev.CalendarID)
+		if c == nil {
+			return "", ""
+		}
+		if !hexColor.MatchString(c.Color) {
+			return "", c.Name
+		}
+		return c.Color, c.Name
+	})
+	return map[string]any{"days": days, "covered": e.covers(first, to), "today": e.now().In(e.viewer).Format(time.DateOnly)}, nil
+}
+
+// covers reports whether [from, to) has been read from the server.
+func (e *Engine) covers(from, to time.Time) bool {
+	if e.demo != nil {
+		return true
+	}
+	if !from.Before(e.state.WindowFrom) && !to.After(e.state.WindowTo) {
+		return true
+	}
+	_, ok := e.extra[rangeKey(from, to)]
+	return ok
+}
+
+func rangeKey(from, to time.Time) string {
+	return from.Format(time.DateOnly) + "/" + to.Format(time.DateOnly)
+}
+
+func (e *Engine) showCalendar(p struct {
+	ID      string `json:"id"`
+	Visible bool   `json:"visible"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	if p.Visible {
+		delete(e.state.Hidden, p.ID)
+	} else {
+		e.state.Hidden[p.ID] = true
+	}
+	e.save()
+	return e.statusLocked(), nil
+}
+
+// queue adds a change to the outbox. The caller holds mu.
+func (e *Engine) queue(op Op) {
+	op.ID = e.state.id()
+	e.state.Outbox = append(e.state.Outbox, op)
+	e.save()
+}
+
+func localUID(id int64) string { return "local:" + time.Unix(id, 0).UTC().Format("20060102150405") }
+
+func isLocal(uid string) bool { return strings.HasPrefix(uid, "local:") }
+
+// find is the occurrence rid of an event, or its first known one when rid is not there. It looks
+// through the offline window, then where fetched months and unsent changes place the event.
+func (e *Engine) find(calendar, uid, rid string) *Event {
+	type span struct{ from, to time.Time }
+	spans := []span{{e.state.WindowFrom, e.state.WindowTo}}
+	if e.demo != nil || e.state.WindowFrom.IsZero() {
+		spans[0] = span{e.now().Add(-maxRange / 2), e.now().Add(maxRange/2 - time.Hour)}
+	}
+	add := func(from, to time.Time, ok bool) {
+		if ok {
+			spans = append(spans, span{from, to.Add(time.Second)})
+		}
+	}
+	for _, month := range e.extra {
+		for i := range month {
+			if month[i].UID == uid && month[i].CalendarID == calendar {
+				add(month[i].span(e.viewer))
+			}
+		}
+	}
+	for i := range e.state.Outbox {
+		if op := &e.state.Outbox[i]; op.Fields != nil && op.UID == uid {
+			add(spanOf(op.Fields.Start, op.Fields.End, op.Fields.AllDay, e.viewer))
+		}
+	}
+	var first *Event
+	for _, s := range spans {
+		for _, ev := range e.between(s.from, s.to) {
+			if ev.CalendarID != calendar || ev.UID != uid {
+				continue
+			}
+			if rid == ev.RecurrenceID {
+				return &ev
+			}
+			if first == nil {
+				first = &ev
+			}
+		}
+	}
+	return first
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+type eventRef struct {
+	Calendar string `json:"calendar"`
+	UID      string `json:"uid"`
+	RID      string `json:"rid"`
+	Scope    string `json:"scope"`
+}
+
+var errGone = fail("not_found", "This event is no longer there.")
+
+// writableEvent loads the event an edit names. The caller holds mu.
+func (e *Engine) writableEvent(r eventRef) (*Event, error) {
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	ev := e.find(r.Calendar, r.UID, r.RID)
+	if ev == nil || r.Scope == "this" && ev.RecurrenceID != r.RID {
+		return nil, errGone
+	}
+	if !ev.Editable {
+		return nil, fail("read_only", "This calendar is read-only for you.")
+	}
+	return ev, nil
+}
+
+// editForm is the fields the editor starts from.
+func (e *Engine) editForm(r eventRef) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ev, err := e.writableEvent(r)
+	if err != nil {
+		return nil, err
+	}
+	return ev.fields(r.Scope, e.viewer), nil
+}
+
+func (e *Engine) saveEvent(p struct {
+	eventRef
+	Fields    Fields    `json:"fields"`
+	Attendees *[]string `json:"attendees"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	p.Fields.Title = strings.TrimSpace(p.Fields.Title)
+	if p.Fields.Title == "" {
+		return nil, fail("invalid", "Give the event a title.")
+	}
+	if p.Attendees != nil {
+		clean := []string{}
+		for _, a := range *p.Attendees {
+			a = strings.ToLower(strings.TrimSpace(a))
+			if m, err := mail.ParseAddress(a); err != nil || m.Address != a {
+				return nil, fail("invalid", "“"+a+"” is not an email address.")
+			}
+			if !slices.Contains(clean, a) {
+				clean = append(clean, a)
+			}
+		}
+		p.Attendees = &clean
+	}
+	if s, end, ok := spanOf(p.Fields.Start, p.Fields.End, p.Fields.AllDay, e.viewer); !ok || p.Fields.AllDay && !end.After(s) {
+		return nil, fail("invalid", "The end must not be before the start.")
+	}
+	if p.UID == "" {
+		return e.createEvent(p.Calendar, p.Fields, p.Attendees)
+	}
+	if p.Scope != "this" {
+		p.Scope, p.RID = "all", ""
+	}
+	ev, err := e.writableEvent(p.eventRef)
+	if err != nil {
+		return nil, err
+	}
+	base := ev.fields(p.Scope, e.viewer)
+	if p.Scope == "this" {
+		p.Fields.Repeat = base.Repeat
+		p.Attendees = nil // the guest list belongs to the whole series
+	}
+	if p.Fields.Repeat.Freq == "custom" {
+		if base.Repeat.Freq != "custom" || p.Scope == "all" && p.Fields.AllDay != base.AllDay {
+			return nil, fail("custom_repeat", "This event repeats in its own way, which only stays while “All day” is unchanged.")
+		}
+	} else if _, err := newLocal(p.Calendar, p.UID, p.Fields, e.now()); err != nil {
+		return nil, err // the Calendar core refuses it, so the server would too
+	}
+	if p.Scope == "this" {
+		p.Fields.Repeat = Repeat{}
+		base.Repeat = Repeat{}
+	}
+	if e.demo != nil {
+		return map[string]string{"uid": p.UID}, e.demo.update(p.eventRef, p.Fields, p.Attendees, e.now())
+	}
+	e.queue(Op{Kind: "event.update", Calendar: p.Calendar, UID: p.UID, ETag: ev.ETag, Scope: p.Scope, RID: p.RID,
+		Fields: &p.Fields, Base: &base, Attendees: p.Attendees, Title: p.Fields.Title})
+	return map[string]string{"uid": p.UID}, nil
+}
+
+func (e *Engine) createEvent(calendar string, f Fields, attendees *[]string) (any, error) {
+	c := e.state.calendar(calendar)
+	if c == nil || !c.writable() || !c.holds("VEVENT") {
+		return nil, fail("read_only", "Choose a calendar you can add events to.")
+	}
+	uid := localUID(e.state.NextID)
+	l, err := newLocal(calendar, uid, f, e.now())
+	if err != nil {
+		return nil, err
+	}
+	if attendees != nil && len(*attendees) == 0 {
+		attendees = nil
+	}
+	if e.demo != nil {
+		e.state.id()
+		e.demo.add(l, attendees)
+		return map[string]string{"uid": uid}, nil
+	}
+	e.queue(Op{Kind: "event.create", Calendar: calendar, UID: uid, Fields: &f, Attendees: attendees, Title: f.Title})
+	return map[string]string{"uid": uid}, nil
+}
+
+// dropUnsent removes every queued change to an item the server has never seen. It reports false
+// when the item's create is on the wire or may already have arrived.
+func (e *Engine) dropUnsent(uid string) bool {
+	if !isLocal(uid) {
+		return false
+	}
+	for _, op := range e.state.Outbox {
+		if op.UID == uid && (op.ID == e.sending || op.Uncertain) {
+			return false
+		}
+	}
+	e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(op Op) bool { return op.UID == uid })
+	e.save()
+	return true
+}
+
+func (e *Engine) deleteEvent(r eventRef) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if r.Scope != "this" {
+		r.Scope, r.RID = "all", ""
+	}
+	ev, err := e.writableEvent(r)
+	if err != nil {
+		return nil, err
+	}
+	if e.demo != nil {
+		return none{}, e.demo.delete(r, e.now())
+	}
+	if r.Scope == "all" && e.dropUnsent(r.UID) {
+		return none{}, nil
+	}
+	e.queue(Op{Kind: "event.delete", Calendar: r.Calendar, UID: r.UID, ETag: ev.ETag, Scope: r.Scope, RID: r.RID, Title: ev.Title})
+	return none{}, nil
+}
+
+func (e *Engine) rsvp(p struct {
+	eventRef
+	Answer string `json:"answer"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !slices.Contains([]string{"ACCEPTED", "TENTATIVE", "DECLINED"}, p.Answer) {
+		return nil, fail("bad_request", "Answer yes, maybe or no.")
+	}
+	if p.Scope != "this" {
+		p.RID = ""
+	}
+	ev, err := e.writableEvent(p.eventRef)
+	if err != nil {
+		return nil, err
+	}
+	if ev.MyStatus == "" {
+		return nil, fail("not_invited", "You are not invited to this event.")
+	}
+	if e.demo != nil {
+		return none{}, e.demo.answer(p.eventRef, e.state.Email, p.Answer)
+	}
+	e.queue(Op{Kind: "event.rsvp", Calendar: p.Calendar, UID: p.UID, ETag: ev.ETag, RID: p.RID, Partstat: p.Answer, Title: ev.Title})
+	return none{}, nil
+}
+
+// invitationsLocked lists each meeting someone else invited the person to once, by its next
+// occurrence, unanswered ones first.
+func (e *Engine) invitationsLocked() []Event {
+	from := e.now()
+	seen := map[string]bool{}
+	out := []Event{}
+	events := e.between(from, from.Add(300*24*time.Hour))
+	slices.SortStableFunc(events, func(a, b Event) int { return cmp.Compare(sortKey(&a, e.viewer), sortKey(&b, e.viewer)) })
+	for _, ev := range events {
+		if k := ev.CalendarID + "/" + ev.UID; ev.MyStatus != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, ev)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Event) int {
+		return cmp.Compare(boolInt(a.MyStatus != "NEEDS-ACTION"), boolInt(b.MyStatus != "NEEDS-ACTION"))
+	})
+	return out
+}
+
+func sortKey(e *Event, viewer *time.Location) int64 {
+	s, _, _ := e.span(viewer)
+	return s.Unix()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (e *Engine) invitations(none) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	return e.invitationsLocked(), nil
+}
+
+func (e *Engine) dismissProblem(p struct {
+	ID int64 `json:"id"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil, errSignedOut
+	}
+	e.state.Problems = slices.DeleteFunc(e.state.Problems, func(x Problem) bool { return x.ID == p.ID })
+	e.save()
+	return e.statusLocked(), nil
+}
+
+// Alert is one desktop notification to show now.
+type Alert struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"` // event or task
+	Title string `json:"title"`
+	Start string `json:"start"`
+	// AllDay: Start is a date.
+	AllDay   bool   `json:"all_day"`
+	Location string `json:"location,omitempty"`
+}
+
+// maxCatchUp bounds how far back a reminder is still worth showing, for example after sleep.
+const maxCatchUp = time.Hour
+
+// reminders answers what came due since the last call. lead is minutes before a timed event; an
+// all-day event is announced at 9:00 on its first day. A task brings its own reminders.
+func (e *Engine) reminders(p struct {
+	Lead int `json:"lead"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := []Alert{}
+	if e.state == nil {
+		return out, nil
+	}
+	now := e.now()
+	since := later(e.seen, now.Add(-maxCatchUp))
+	e.seen = now
+	due := func(at time.Time) bool { return at.After(since) && !at.After(now) }
+	if p.Lead >= 0 {
+		lead := time.Duration(min(p.Lead, 7*24*60)) * time.Minute
+		for _, ev := range e.between(since.Add(-24*time.Hour), now.Add(lead+time.Minute)) {
+			start, _, ok := ev.span(e.viewer)
+			if !ok || ev.Cancelled || ev.MyStatus == "DECLINED" || e.state.Hidden[ev.CalendarID] {
+				continue
+			}
+			at := start.Add(-lead)
+			if ev.AllDay {
+				at = time.Date(start.Year(), start.Month(), start.Day(), 9, 0, 0, 0, e.viewer)
+			}
+			if due(at) {
+				out = append(out, Alert{ID: ev.UID + "/" + ev.Start, Kind: "event", Title: ev.Title, Start: ev.Start, AllDay: ev.AllDay, Location: ev.Location})
+			}
+		}
+	}
+	for _, t := range overlayTasks(e.state.Tasks, e.state.Outbox) {
+		if t.Status == "COMPLETED" || t.Status == "CANCELLED" {
+			continue
+		}
+		anchorText := cmp.Or(t.Due, t.Start)
+		for _, r := range t.Reminders {
+			var at time.Time
+			var err error
+			switch {
+			case r.At != "":
+				at, err = time.Parse(time.RFC3339, r.At)
+			case r.BeforeMin != nil && anchorText != "":
+				at, err = taskTime(anchorText, e.viewer)
+				at = at.Add(-time.Duration(*r.BeforeMin) * time.Minute)
+			default:
+				continue
+			}
+			if err == nil && due(at) {
+				out = append(out, Alert{ID: "task/" + t.UID, Kind: "task", Title: t.Title, Start: anchorText, AllDay: len(anchorText) == len(time.DateOnly)})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// taskTime reads a due or start value; a date alone means 9:00 that day.
+func taskTime(s string, viewer *time.Location) (time.Time, error) {
+	if d, err := time.ParseInLocation(time.DateOnly, s, viewer); err == nil {
+		return d.Add(9 * time.Hour), nil
+	}
+	return time.Parse(time.RFC3339, s)
+}

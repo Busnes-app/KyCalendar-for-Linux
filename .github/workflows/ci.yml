@@ -37,8 +37,9 @@ jobs:
           go vet -tags "$TAGS" ./...
           go mod tidy -diff
           go mod verify
-      - name: Tests
+      - run: scripts/server.sh "$RUNNER_TEMP/kycalendar"
+      - name: Tests, with sign-in and sync against the real server
         working-directory: core
         env:
           TAGS: ${{ matrix.tags }}
-        run: go test -race -tags "$TAGS" ./...
+        run: KYCAL_SERVER="$RUNNER_TEMP/kycalendar" go test -race -tags "$TAGS" ./...
