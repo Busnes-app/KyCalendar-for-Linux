@@ -29,11 +29,16 @@ NODE = Gio.DBusNodeInfo.new_for_xml("""<node>
  <method name="Shown"><arg type="as" direction="out"/></method>
  <method name="Click"/>
 </interface>
+<interface name="org.freedesktop.portal.Background">
+ <method name="RequestBackground"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+ <!-- For the test: the person's answer to the request before the last few, counted back from 0. None comes by itself. -->
+ <method name="Answer"><arg type="i" direction="in"/><arg type="b" direction="in"/></method>
+</interface>
 </node>""")
 ROOT = "/org/freedesktop/secrets"
 HOME = ROOT + "/aliases/default"
 PORTAL = "/org/freedesktop/portal/desktop"
-items, count, notes = {}, 0, {}
+items, count, notes, asked = {}, 0, {}, []
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
@@ -85,7 +90,18 @@ def notify(conn, sender, path, iface, method, args, inv):
     elif method == "Click":
         name = list(notes)[-1]
         bus.emit_signal(None, path, iface, "ActionInvoked", GLib.Variant("(ssav)", (name, notes[name]["default-action"], [])))
-    inv.return_value(GLib.Variant("(as)", ([f"{n['title']}|{n['body']}" for n in notes.values()],)) if method == "Shown" else None)
+    inv.return_value(GLib.Variant("(as)", ([f"{n['title']}|{n.get('body', '')}" for n in notes.values()],)) if method == "Shown" else None)
+
+
+def background(conn, sender, path, iface, method, args, inv):
+    a = args.unpack()
+    if method == "RequestBackground":
+        asked.append((sender, f"{path}/request/{sender[1:].replace('.', '_')}/{a[1]['handle_token']}"))
+        inv.return_value(GLib.Variant("(o)", (asked[-1][1],)))
+        return
+    who, handle = asked[-1 - a[0]]
+    bus.emit_signal(who, handle, "org.freedesktop.portal.Request", "Response", GLib.Variant("(ua{sv})", (0, {"background": GLib.Variant("b", a[1])})))
+    inv.return_value(None)
 
 
 def get(conn, sender, path, iface, name):
@@ -102,6 +118,7 @@ export(ROOT, "Service")
 export(HOME, "Collection")
 export(ROOT + "/session/s1", "Session")
 bus.register_object(PORTAL, NODE.lookup_interface("org.freedesktop.portal.Notification"), notify, None, None)
+bus.register_object(PORTAL, NODE.lookup_interface("org.freedesktop.portal.Background"), background, None, None)
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, lambda *_: sys.exit(1))
 loop = GLib.MainLoop()
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.secrets", 0, lambda *_: print("ready", flush=True), lambda *_: sys.exit(1))

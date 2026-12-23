@@ -3,33 +3,19 @@
 #include "Reminders.h"
 #include "SecretStore.h"
 #include "Theme.h"
+#include "fakekeyring.h"
 
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 #include <cmath>
-
-class FakeKeyring : public SecretStore
-{
-public:
-    QByteArray kept;
-    bool readable = true, writable = true, deletable = true;
-    void read(ReadDone done) override { readable ? done(kept.isEmpty() ? Result::Missing : Result::Ok, kept) : done(Result::Unavailable, {}); }
-    void write(const QByteArray &secret, Done done) override
-    {
-        if (writable)
-            kept = secret;
-        done(writable ? Result::Ok : Result::Unavailable);
-    }
-    void remove(Done done) override
-    {
-        if (deletable)
-            kept.clear();
-        done(deletable ? Result::Ok : Result::Unavailable);
-    }
-};
+#include <fcntl.h>
+#include <optional>
+#include <sys/file.h>
+#include <unistd.h>
 
 static double luminance(const QColor &c)
 {
@@ -94,6 +80,122 @@ private Q_SLOTS:
         const auto text = Reminders::text({{QStringLiteral("kind"), QStringLiteral("event")}, {QStringLiteral("start"), start}, {QStringLiteral("location"), QStringLiteral("Room 2")}});
         QVERIFY2(text.contains(QLocale().toString(QTime(15, 30), QLocale::ShortFormat)) && text.endsWith(QStringLiteral(", Room 2")), qPrintable(text));
         QVERIFY(Reminders::text({{QStringLiteral("kind"), QStringLiteral("task")}, {QStringLiteral("start"), QStringLiteral("2026-12-24")}, {QStringLiteral("all_day"), true}}).startsWith(QStringLiteral("Due ")));
+    }
+
+    // A locked screen shows reminders too, so without a choice they say how soon and never what.
+    void remindersSayNoMoreThanTheyMust()
+    {
+        const auto now = QDateTime(QDate(2026, 12, 23), QTime(12, 0), QTimeZone::utc());
+        const auto say = [&](const char *kind, const QString &start, bool allDay = false) {
+            const auto words = Reminders::discreet({{QStringLiteral("kind"), QLatin1String(kind)}, {QStringLiteral("start"), start}, {QStringLiteral("all_day"), allDay},
+                {QStringLiteral("title"), QStringLiteral("Oncology")}, {QStringLiteral("location"), QStringLiteral("Ward 7")}}, now);
+            return words.contains(QStringLiteral("Oncology")) || words.contains(QStringLiteral("Ward")) ? QStringLiteral("told: ") + words : words;
+        };
+        const auto in = [&](int minutes) { return now.addSecs(minutes * 60 - 20).toString(Qt::ISODate); };
+        QCOMPARE(say("event", in(10)), QStringLiteral("Event in 10 minutes"));
+        QCOMPARE(say("event", in(1)), QStringLiteral("Event in one minute"));
+        QCOMPARE(say("event", in(0)), QStringLiteral("Event now"));
+        QCOMPARE(say("event", in(-5)), QStringLiteral("Event has started"));
+        QCOMPARE(say("event", in(60)), QStringLiteral("Event in one hour"));
+        QCOMPARE(say("event", in(1440)), QStringLiteral("Event in one day"));
+        QCOMPARE(say("event", QStringLiteral("2026-12-23"), true), QStringLiteral("Event today"));
+        QCOMPARE(say("event", QStringLiteral("2026-12-24"), true), QStringLiteral("Event tomorrow"));
+        QCOMPARE(say("task", in(10)), QStringLiteral("Task due in 10 minutes"));
+        QCOMPARE(say("task", in(-10)), QStringLiteral("Task overdue"));
+        QCOMPARE(say("task", QStringLiteral("2026-12-23"), true), QStringLiteral("Task due today"));
+        QCOMPARE(say("task", QString()), QStringLiteral("Task reminder"));
+    }
+
+    // One request at a time, whatever comes meanwhile, and of the waiting changes only the newest is made.
+    void theKeyringIsAskedOneThingAtATime()
+    {
+        using R = SecretStore::Result;
+        using W = SecretStore::What;
+        FakeKeyring k;
+        k.hold = true;
+        QList<std::pair<char, R>> said;
+        const auto done = [&](char name) { return [&said, name](R r) { said << std::pair{name, r}; }; };
+        k.write("a", done('a'));
+        k.write("b", done('b'));
+        k.write("c", done('c'));
+        QCOMPARE(k.begun, QList<W>{W::Write});
+        QCOMPARE(said, (QList<std::pair<char, R>>{{'b', R::Unavailable}}));
+        k.remove(done('r'));
+        QCOMPARE(k.begun.size(), 1);
+        k.release();
+        QTRY_COMPARE(said, (QList<std::pair<char, R>>{{'b', R::Unavailable}, {'c', R::Unavailable}, {'a', R::Ok}, {'r', R::Ok}}));
+        QCOMPARE(k.begun, (QList<W>{W::Write, W::Remove, W::Read}));
+        QCOMPARE(k.most, 1);
+        QVERIFY(k.kept.isEmpty());
+    }
+
+    // The keyring takes longer than anybody waits. A write that ends after all does not outlive the removal.
+    void aLateWriteIsUndone()
+    {
+        using R = SecretStore::Result;
+        using W = SecretStore::What;
+        FakeKeyring k(nullptr, 60);
+        k.hold = true;
+        std::optional<R> wrote, removed, late;
+        k.write("old sign-in", [&](R r) { wrote = r; });
+        QTRY_VERIFY(wrote);
+        QCOMPARE(*wrote, R::Unavailable);
+        k.remove([&](R r) { removed = r; });
+        QTRY_VERIFY(removed);
+        QCOMPARE(*removed, R::Unavailable); // nobody has seen it gone
+        QCOMPARE(k.begun, QList<W>{W::Write});
+        k.release();
+        QTRY_COMPARE(k.begun, (QList<W>{W::Write, W::Remove, W::Read}));
+        QTRY_VERIFY(k.kept.isEmpty());
+
+        // And one that was given up before it began is never made.
+        k.hold = true;
+        k.read([](R, const QByteArray &) {});
+        k.write("given up", [&](R r) { late = r; });
+        QTRY_VERIFY(late);
+        QCOMPARE(*late, R::Unavailable);
+        k.release();
+        QTest::qWait(30);
+        QCOMPARE(k.begun.last(), W::Read);
+        QVERIFY(k.kept.isEmpty());
+    }
+
+    void removedMeansSeenToBeGone()
+    {
+        using R = SecretStore::Result;
+        for (const bool honest : {true, false}) {
+            FakeKeyring k;
+            k.kept = "sign-in";
+            k.honest = honest;
+            std::optional<R> removed;
+            k.remove([&](R r) { removed = r; });
+            QTRY_VERIFY(removed);
+            QCOMPARE(*removed, honest ? R::Ok : R::Unavailable);
+        }
+    }
+
+    // Another copy of the app has the folder: nothing is read, the keyring neither, and it says so.
+    void anotherCopyOfTheAppIsTold()
+    {
+        const auto data = m_dir.filePath(QStringLiteral("taken"));
+        QVERIFY(QDir().mkpath(data));
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const int other = ::open(qPrintable(data), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        QCOMPARE(::flock(other, LOCK_EX | LOCK_NB), 0);
+        QSettings settings(m_dir.filePath(QStringLiteral("f.ini")), QSettings::IniFormat);
+        FakeKeyring keyring;
+        Backend b(data, &keyring, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready());
+        QVERIFY(!b.blocked().isEmpty());
+        QVERIFY(keyring.begun.isEmpty());
+        b.retry();
+        QTRY_VERIFY(b.ready() && !b.blocked().isEmpty());
+        ::close(other);
+        b.retry();
+        QTRY_VERIFY(b.ready());
+        QCOMPARE(b.blocked(), QString());
+        QCOMPARE(keyring.begun, QList<SecretStore::What>{SecretStore::What::Read});
     }
 
     void settingsKeepTheirType()

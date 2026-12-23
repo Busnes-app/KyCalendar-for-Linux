@@ -11,6 +11,7 @@
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -73,6 +74,14 @@ struct TestServer {
                 return false;
         front.start(QStringLiteral(TLSFRONT), {QUrl(origin).authority(), backend, qEnvironmentVariable("SSL_CERT_FILE")});
         if (!front.waitForStarted())
+            return false;
+        // It has started, but may not listen yet: a sign-in now would find nobody.
+        const bool listens = QTest::qWaitFor([&] {
+            QTcpSocket s;
+            s.connectToHost(QUrl(origin).host(), quint16(QUrl(origin).port()));
+            return s.waitForConnected(200);
+        }, 10000);
+        if (!listens)
             return false;
         process.setEnvironment(env);
         process.setStandardOutputFile(QProcess::nullDevice());
