@@ -10,6 +10,8 @@ C.Popup {
     property var options: []
     property var value
     signal picked(var value)
+    readonly property bool shut: !!App.status.expired
+    onShutChanged: if (shut) close()
     parent: C.Overlay.overlay
     anchors.centerIn: parent
     modal: true

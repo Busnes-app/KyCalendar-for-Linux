@@ -60,6 +60,7 @@ Flickable {
                 onPicked: v => App.setSetting("reminders/lead", v)
             }
             T { text: i18n("All-day events are announced at %1. Tasks bring their own reminders.", U.time(new Date(2026, 0, 1, 9))); color: Theme.inkMuted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Toggle { objectName: "details"; text: i18n("Show titles and places"); note: i18n("Reminders then show them on a locked screen too, where others can read them."); checked: App.setting("reminders/details", false); onToggled: App.setSetting("reminders/details", checked) }
             Toggle { objectName: "background"; visible: !p.st.demo; text: i18n("Also while the window is closed"); note: i18n("Starts with this device and keeps running without a window."); enabled: !Background.busy; checked: Background.enabled; onToggled: { const on = checked; checked = Qt.binding(() => Background.enabled); Background.request(on) } }
             Notice { visible: Background.error; kind: "warning"; text: Background.error }
             Btn { visible: Background.enabled; text: i18n("Quit %1", Brand.name); Layout.fillWidth: true; onClicked: Background.quit() }
@@ -84,7 +85,7 @@ Flickable {
             }
             T { visible: !!p.st.memory_only; text: i18n("Nothing is kept on this device, because it has no working keyring."); wrapMode: Text.Wrap; Layout.fillWidth: true }
             T { visible: (p.st.sealed ?? 0) > 0; text: i18np("One end-to-end encrypted calendar is not shown.", "%1 end-to-end encrypted calendars are not shown.", p.st.sealed ?? 0); wrapMode: Text.Wrap; Layout.fillWidth: true }
-            T { visible: (p.st.unread ?? 0) > 0; text: i18np("One entry from the server could not be read and is not shown.", "%1 entries from the server could not be read and are not shown.", p.st.unread ?? 0); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            T { visible: (p.st.unread ?? 0) > 0; text: i18np("One entry from the server could not be read. It is missing, or shown as it was before.", "%1 entries from the server could not be read. They are missing, or shown as they were before.", p.st.unread ?? 0); wrapMode: Text.Wrap; Layout.fillWidth: true }
             Btn { objectName: "sync-now"; visible: !p.st.demo && !p.st.expired; text: App.syncing ? i18n("Updating…") : i18n("Update now"); glyph: "refresh-cw"; enabled: !App.syncing; Layout.fillWidth: true; onClicked: App.sync() }
             Btn { objectName: "sign-out"; text: p.st.demo ? i18n("Exit demo") : i18n("Sign out"); glyph: "log-out"; Layout.fillWidth: true; onClicked: p.st.demo ? App.signOut() : out.open() }
         }
@@ -98,11 +99,5 @@ Flickable {
         options: [{ value: "events", label: i18n("New calendar") }, { value: "tasks", label: i18n("New task list") }].concat(p.st.demo ? [] : [{ value: "link", label: i18n("From a link (holidays, another service)") }])
         onPicked: v => p.host.addCalendar(v)
     }
-    Confirm {
-        id: out
-        title: i18n("Sign out?")
-        text: p.st.pending ? i18np("One change has not been sent yet and would be lost.", "%1 changes have not been sent yet and would be lost.", p.st.pending) : i18n("The copy on this device is deleted. Your calendars stay on the server.")
-        action: i18n("Sign out")
-        onAccepted: App.signOut()
-    }
+    SignOut { id: out }
 }

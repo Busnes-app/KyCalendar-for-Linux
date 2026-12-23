@@ -15,7 +15,7 @@ Sheet {
     readonly property bool single: series && !!ev.recurrence_id
     function ref(scope) { return { calendar: ev.calendar_id, uid: ev.uid, rid: scope === "this" ? ev.recurrence_id : "", scope: scope, etag: ev.etag } }
     function remove(scope) {
-        App.call("event.delete", ref(scope), (ok, err) => { if (err) s.error = err.message; else { s.close(); s.host.say(i18n("Deleted “%1”.", s.ev.title)) } })
+        App.call("event.delete", ref(scope), (ok, err) => { if (err) s.error = err.message; else { s.finish(); s.host.say(i18n("Deleted “%1”.", s.ev.title)) } })
     }
     function reply(answer) {
         busy = true
@@ -79,6 +79,7 @@ Sheet {
         }
     }
     Line { glyph: "clock"; text: s.ev.pending ? i18n("This change has not been sent yet.") : "" }
+    Line { glyph: "info"; text: s.ev.stale ? i18n("The server's newest version could not be read. This is the one from before.") : "" }
     Line { glyph: "lock"; text: s.ev.uid && !s.ev.editable ? i18n("You can read this calendar, but not change it.") : "" }
     GridLayout {
         visible: !!s.ev.editable
@@ -86,14 +87,14 @@ Sheet {
         columnSpacing: 12
         uniformCellWidths: true
         Layout.fillWidth: true
-        Btn { objectName: "event-edit"; glyph: "pencil"; text: i18n("Edit"); Layout.fillWidth: true; onClicked: if (s.single) scope.open(); else { s.close(); s.host.editEvent(s.ev, "all") } }
+        Btn { objectName: "event-edit"; glyph: "pencil"; text: i18n("Edit"); Layout.fillWidth: true; onClicked: if (s.single) scope.open(); else { s.finish(); s.host.editEvent(s.ev, "all") } }
         Btn { objectName: "event-delete"; glyph: "trash"; kind: "danger"; text: i18n("Delete"); Layout.fillWidth: true; onClicked: sure.open() }
     }
     Menu {
         id: scope
         title: i18n("Edit what?")
         options: [{ value: "this", label: i18n("Only this event") }, { value: "all", label: i18n("All events in the series") }]
-        onPicked: v => { s.close(); s.host.editEvent(s.ev, v) }
+        onPicked: v => { s.finish(); s.host.editEvent(s.ev, v) }
     }
     Confirm {
         id: sure

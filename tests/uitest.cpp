@@ -6,6 +6,7 @@
 #include "SecretStore.h"
 #include "Shell.h"
 #include "Theme.h"
+#include "fakekeyring.h"
 #include "testserver.h"
 
 #include <KLocalizedString>
@@ -21,14 +22,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
-
-class NoKeyring : public SecretStore
-{
-public:
-    void read(ReadDone done) override { done(Result::Unavailable, {}); }
-    void write(const QByteArray &, Done done) override { done(Result::Unavailable); }
-    void remove(Done done) override { done(Result::Ok); }
-};
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 static QStringList g_warnings;
 static void collect(QtMsgType type, const QMessageLogContext &, const QString &text)
@@ -43,7 +39,7 @@ class UiTest : public QObject
     Q_OBJECT
     QTemporaryDir m_dir;
     std::unique_ptr<QSettings> m_settings;
-    std::unique_ptr<NoKeyring> m_secrets;
+    std::unique_ptr<FakeKeyring> m_secrets;
     std::unique_ptr<Theme> m_theme;
     std::unique_ptr<Background> m_background;
     std::unique_ptr<Backend> m_backend;
@@ -172,6 +168,18 @@ class UiTest : public QObject
         if (!dir.isEmpty())
             QVERIFY(m_window->grabWindow().save(dir + QStringLiteral("/calendar-") + name + QStringLiteral(".png")));
     }
+    // One screen on a phone and on a desktop, light and dark.
+    void shots(const QString &name)
+    {
+        for (const auto &[w, h, n] : {std::tuple{1280, 800, "desktop"}, {360, 720, "phone"}}) {
+            size(w, h);
+            for (const auto *mode : {"dark", "light"}) {
+                m_theme->setMode(QString::fromLatin1(mode));
+                shot(QStringLiteral("%1-%2-%3").arg(name, QLatin1String(n), QLatin1String(mode)));
+            }
+        }
+    }
+    static QDir qmlCache() { return QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/qmlcache")); }
     QVariant status(const char *key) { return m_backend->status()[QString::fromLatin1(key)]; }
     QJsonValue ask(const QString &method, const QJsonObject &params = {})
     {
@@ -211,8 +219,10 @@ private Q_SLOTS:
     {
         qInstallMessageHandler(collect);
         Shell::prepare();
+        QVERIFY(qmlCache().removeRecursively());
         m_settings = std::make_unique<QSettings>(m_dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-        m_secrets = std::make_unique<NoKeyring>();
+        m_secrets = std::make_unique<FakeKeyring>();
+        m_secrets->readable = m_secrets->writable = false; // no keyring
         m_theme = std::make_unique<Theme>(m_settings.get());
         m_background = std::make_unique<Background>(m_settings.get());
         m_backend = std::make_unique<Backend>(m_dir.filePath(QStringLiteral("data")), m_secrets.get(), m_settings.get());
@@ -222,9 +232,29 @@ private Q_SLOTS:
         QVERIFY(m_window);
         m_window->show();
         QGuiApplication::setQuitOnLastWindowClosed(false);
+        // First another copy of the app has the folder. The window says so and offers no sign-in, which would
+        // write over the copy there.
+        const auto data = m_dir.filePath(QStringLiteral("data"));
+        QVERIFY(QDir().mkpath(data) && QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const int other = ::open(qPrintable(data), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        QCOMPARE(::flock(other, LOCK_EX | LOCK_NB), 0);
         m_backend->start();
-        QTRY_VERIFY(m_backend->ready());
+        QTRY_VERIFY(find(QStringLiteral("blocked-text")));
+        QCOMPARE(find(QStringLiteral("blocked-text"))->property("text").toString(), m_backend->blocked());
+        QVERIFY(!find(QStringLiteral("try-demo")) && !find(QStringLiteral("signin")) && !find(QStringLiteral("own-server")));
+        if (QCoreApplication::arguments().contains(QStringLiteral("signIn")))
+            shots(QStringLiteral("blocked"));
+        ::close(other);
+        click(QStringLiteral("blocked-retry"));
+        QTRY_VERIFY(m_backend->ready() && find(QStringLiteral("try-demo")));
+        QVERIFY(!find(QStringLiteral("blocked")));
         m_theme->setMode(QStringLiteral("light"));
+    }
+
+    // Compiled screens in the user's cache would outlive an update: in a Flatpak every file has the same date.
+    void noScreenIsKeptForTheNextVersion()
+    {
+        QCOMPARE(qmlCache().entryList(QDir::Files), QStringList());
     }
 
     void signIn()
@@ -599,12 +629,91 @@ private Q_SLOTS:
             walk(notices, [&](QQuickItem *i) { said |= i->isVisible() && i->property("text").toString().contains(QLatin1String(words)); });
             return said;
         };
-        QVERIFY(!says({}, "could not be read") && !says({}, "encrypted calendar"));
+        const auto l1 = [](const char *text) { return QString::fromUtf8(text); };
+        QVERIFY(!says({}, "could not be") && !says({}, "encrypted calendar") && !says({}, "The server did not say"));
         QVERIFY(says({{QStringLiteral("unread"), 1}}, "One entry from the server could not be read"));
         QVERIFY(says({{QStringLiteral("unread"), 3}}, "3 entries from the server could not be read"));
-        QVERIFY(says({{QStringLiteral("copy_lost"), true}}, "Changes that had not been sent are gone"));
-        QVERIFY(says({{QStringLiteral("sealed"), -1}}, "did not say whether"));
+        QVERIFY(says({{QStringLiteral("sealed"), -1}}, "did not say whether you have"));
         QVERIFY(says({{QStringLiteral("sealed"), 2}}, "2 end-to-end encrypted calendars are not shown"));
+        QVERIFY(says({{QStringLiteral("save_failed"), true}}, "cannot save right now"));
+        QVERIFY(says({{QStringLiteral("aside"), 1}}, "It was put aside, not deleted"));
+        QVERIFY(find(QStringLiteral("aside-action")));
+        shots(QStringLiteral("aside"));
+        size(360, 720);
+        // A new item without a clear answer: both answers are there, and what the server holds is named.
+        const QVariantMap like{{QStringLiteral("uid"), l1("x")}, {QStringLiteral("title"), l1("Lunch with the whole team")}, {QStringLiteral("start"), l1("2026-12-23T12:00:00Z")}, {QStringLiteral("all_day"), false}};
+        const QVariantMap asked{{QStringLiteral("id"), 7}, {QStringLiteral("kind"), l1("event.create")}, {QStringLiteral("title"), l1("Lunch")}, {QStringLiteral("like"), like}};
+        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{asked}}}, "did not say whether it saved"));
+        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{asked}}}, "Lunch with the whole team"));
+        QVERIFY(find(QStringLiteral("unclear-7-action")) && find(QStringLiteral("unclear-7-second")));
+        shots(QStringLiteral("unclear"));
+        size(360, 720);
+        auto hidden = asked;
+        hidden.remove(QStringLiteral("like"));
+        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{hidden}}}, "It holds an entry that cannot be read"));
+    }
+
+    // Reminders name nothing until the person says so, next to one sentence about the locked screen.
+    void remindersNameNothingAtFirst()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-settings"));
+        QVERIFY(!m_backend->setting(QStringLiteral("reminders/details"), false).toBool());
+        auto *toggle = find(QStringLiteral("details"));
+        QVERIFY(toggle && !toggle->property("checked").toBool());
+        QVERIFY(toggle->property("note").toString().contains(QStringLiteral("locked screen")));
+        auto *page = find(QStringLiteral("settings"));
+        const auto reveal = [&] { page->setProperty("contentY", std::min(page->property("contentHeight").toReal() - page->height(), find(QStringLiteral("details"))->mapToItem(page, QPointF(0, 0)).y() + page->property("contentY").toReal() - 300)); };
+        for (const auto &[w, h, n] : {std::tuple{1280, 800, "desktop"}, {360, 720, "phone"}}) {
+            size(w, h);
+            reveal();
+            for (const auto *mode : {"dark", "light"}) {
+                m_theme->setMode(QString::fromLatin1(mode));
+                shot(QStringLiteral("reminders-%1-%2").arg(QLatin1String(n), QLatin1String(mode)));
+            }
+        }
+        click(QStringLiteral("details"));
+        QVERIFY(m_backend->setting(QStringLiteral("reminders/details"), false).toBool());
+        click(QStringLiteral("details"));
+        QVERIFY(!m_backend->setting(QStringLiteral("reminders/details"), true).toBool());
+    }
+
+    // Closing the window, and adding a step to a task, do not drop what is being written.
+    void aDraftIsNotDroppedInPassing()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("Half written"));
+        m_window->close();
+        settle();
+        QVERIFY(m_window->isVisible());
+        shot(QStringLiteral("close-phone-light"));
+        click(QStringLiteral("confirm-cancel"));
+        QCOMPARE(find(QStringLiteral("event-name"))->property("text").toString(), QStringLiteral("Half written"));
+        m_window->close();
+        settle();
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(!m_window->isVisible());
+        m_window->show();
+        settle();
+        closeSheet();
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        m_window->close(); // nothing to ask about
+        settle();
+        QVERIFY(!m_window->isVisible());
+        m_window->show();
+        settle();
+        click(QStringLiteral("nav-tasks"));
+        click(QStringLiteral("task-Plan the summer trip"));
+        type(QStringLiteral("task-name"), QStringLiteral("Plan the winter trip"));
+        click(QStringLiteral("task-step"));
+        QTRY_VERIFY(find(QStringLiteral("task-name")) && find(QStringLiteral("task-name"))->property("text").toString().isEmpty());
+        closeSheet();
+        QTRY_VERIFY(find(QStringLiteral("task-Plan the winter trip")));
     }
 
     void themesFollowTheBrand()
@@ -730,7 +839,7 @@ private Q_SLOTS:
     {
         click(QStringLiteral("exit-demo"));
         QTRY_VERIFY(find(QStringLiteral("try-demo")));
-        QVERIFY(!QFileInfo::exists(m_dir.filePath(QStringLiteral("data"))));
+        QVERIFY(QDir(m_dir.filePath(QStringLiteral("data"))).isEmpty());
     }
 
     // A real account through the interface, in either brand, against the real server.
@@ -877,7 +986,8 @@ private Q_SLOTS:
         type(QStringLiteral("username"), user);
         type(QStringLiteral("password"), QStringLiteral("First-Pass-Phrase-1"));
         click(QStringLiteral("signin"));
-        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("new-password")), 20000);
+        (void)QTest::qWaitFor([&] { return find(QStringLiteral("new-password")) || find(QStringLiteral("signin-error")); }, 30000);
+        QVERIFY2(find(QStringLiteral("new-password")), find(QStringLiteral("signin-error")) ? qPrintable(find(QStringLiteral("signin-error"))->property("text").toString()) : "no answer");
         type(QStringLiteral("new-password"), QStringLiteral("Second-Pass-Phrase-2"));
         click(QStringLiteral("signin"));
         QTRY_VERIFY_WITH_TIMEOUT(m_backend->ready() && status("calendars").toList().size() > 0, 20000);
@@ -934,24 +1044,54 @@ private Q_SLOTS:
         QVERIFY2(at < 0, qPrintable(all.mid(std::max<qsizetype>(0, at - 200), 400)));
         QVERIFY(!late);
 
-        // Bruno's session ends on the server. Signing in again is for Bruno only, and the page stays.
+        // Bruno's session ends on the server, with a draft open and a change that was not sent. Nothing of the
+        // calendar shows until Bruno has signed in again, and then all of it is as it was.
         click(QStringLiteral("next"));
         const auto date = find(QStringLiteral("page-calendar"))->property("date");
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("Bruno's draft"));
+        QVariant calendar;
+        for (const auto &c : status("calendars").toList())
+            if (c.toMap()[QStringLiteral("writable")].toBool() && c.toMap()[QStringLiteral("events")].toBool())
+                calendar = c.toMap()[QStringLiteral("id")];
         QVERIFY(server.firstPassword(QStringLiteral("reset-password"), QStringLiteral("bruno")));
-        m_backend->sync();
-        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("expired-action")), 20000);
-        click(QStringLiteral("expired-action"));
-        QTRY_VERIFY(find(QStringLiteral("signin-user")));
+        m_backend->call(QStringLiteral("event.save"), {{QStringLiteral("calendar"), calendar}, {QStringLiteral("fields"), QVariantMap{{QStringLiteral("title"), QStringLiteral("Bruno's unsent")}, {QStringLiteral("all_day"), true},
+            {QStringLiteral("start"), QDate::currentDate().toString(Qt::ISODate)}, {QStringLiteral("end"), QDate::currentDate().addDays(1).toString(Qt::ISODate)}}}}, {});
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("again")), 20000);
+        QTRY_VERIFY(!m_backend->syncing());
+        settle();
+        const auto visible = [&] {
+            QString out;
+            walk(m_window->contentItem(), [&](QQuickItem *i) { out += shown(i) ? i->property("text").toString() + QLatin1Char('\n') : QString(); });
+            return out;
+        };
+        QVERIFY2(!visible().contains(QStringLiteral("Bruno's")), qPrintable(visible()));
+        QVERIFY(!find(QStringLiteral("page-calendar")) && !find(QStringLiteral("event-name")) && !find(QStringLiteral("nav-calendar")));
+        QVERIFY(find(QStringLiteral("again-waiting")) && find(QStringLiteral("again-draft")) && find(QStringLiteral("again-memory")));
+        QCOMPARE(status("pending").toInt(), 1);
+        for (const auto *reason : {"administrator", "disabled", "removed", "password was changed"}) // the server gives none
+            QVERIFY2(!visible().contains(QLatin1String(reason), Qt::CaseInsensitive), reason);
         QCOMPARE(find(QStringLiteral("signin-user"))->property("text").toString(), QStringLiteral("User name: bruno"));
         QVERIFY(!find(QStringLiteral("username")) && !find(QStringLiteral("server")));
-        shot(QStringLiteral("again-phone-light"));
+        shots(QStringLiteral("again"));
+        size(360, 720);
+        click(QStringLiteral("again-signout"));
+        shot(QStringLiteral("again-signout-phone-light"));
+        click(QStringLiteral("confirm-cancel"));
         type(QStringLiteral("password"), QStringLiteral("First-Pass-Phrase-1"));
         click(QStringLiteral("signin"));
         QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("new-password")), 20000);
         type(QStringLiteral("new-password"), QStringLiteral("Third-Pass-Phrase-3"));
         click(QStringLiteral("signin"));
-        QTRY_VERIFY_WITH_TIMEOUT(m_backend->ready() && !status("expired").toBool() && !find(QStringLiteral("signin-user")), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_backend->ready() && !status("expired").toBool() && !find(QStringLiteral("again")), 20000);
+        QTRY_VERIFY(find(QStringLiteral("event-name")));
+        QCOMPARE(find(QStringLiteral("event-name"))->property("text").toString(), QStringLiteral("Bruno's draft"));
         QCOMPARE(find(QStringLiteral("page-calendar"))->property("date"), date);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing() && status("pending").toInt() == 0, 20000);
+        closeSheet();
+        click(QStringLiteral("confirm-action"));
+        click(QStringLiteral("today"));
+        QTRY_VERIFY(find(QStringLiteral("row-Bruno's unsent")));
         m_backend->signOut();
         QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("try-demo")), 20000);
     }

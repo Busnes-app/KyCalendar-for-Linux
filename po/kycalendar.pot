@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-22 20:35-0500\n"
+"POT-Creation-Date: 2026-12-23 13:36-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -26,8 +26,15 @@ msgstr ""
 #: app/Backend.cpp
 #, kde-format
 msgid ""
-"Signed out, but the keyring did not delete the sign-in. The app tries again "
-"when it starts."
+"Signing out has not finished, because the keyring does not answer. The app "
+"tries again when it starts."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"You are signed in, but the keyring did not take the new sign-in. The app may "
+"ask for it again when it starts. Your changes stay on this device."
 msgstr ""
 
 #: app/Backend.cpp
@@ -39,12 +46,24 @@ msgstr ""
 
 #: app/Backend.cpp
 #, kde-format
+msgid ""
+"Signed out, but the keyring did not delete the sign-in. The app tries again "
+"when it starts."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
 msgid "The file could not be opened."
 msgstr ""
 
 #: app/Backend.cpp
 #, kde-format
 msgid "The file is too large; the limit is 1 MiB."
+msgstr ""
+
+#: app/Background.cpp
+#, kde-format
+msgid "The desktop did not answer. Try again."
 msgstr ""
 
 #: app/Background.cpp
@@ -90,6 +109,92 @@ msgstr ""
 
 #: app/Reminders.cpp
 #, kde-format
+msgid "Task overdue"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event today"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due today"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due tomorrow"
+msgid_plural "Task due in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event tomorrow"
+msgid_plural "Event in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event has started"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due now"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event now"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one minute"
+msgid_plural "Task due in %1 minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one minute"
+msgid_plural "Event in %1 minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one hour"
+msgid_plural "Task due in %1 hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one hour"
+msgid_plural "Event in %1 hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one day"
+msgid_plural "Task due in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one day"
+msgid_plural "Event in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
 msgid "Demo: %1"
 msgstr ""
 
@@ -109,6 +214,35 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
+#: app/qml/Again.qml
+msgid "Sign in again"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Your session has ended. Your calendar opens again after you sign in."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "One change has not been sent yet. It is kept until you sign in."
+msgid_plural ""
+"%1 changes have not been sent yet. They are kept until you sign in."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Again.qml
+msgid ""
+"Nothing can be kept on this device, so what waits is lost if you close the "
+"app."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "What you were writing opens again too."
+msgstr ""
+
+#: app/qml/Again.qml app/qml/SettingsPage.qml app/qml/SignOut.qml
+msgid "Sign out"
+msgstr ""
+
 #: app/qml/AgendaView.qml
 msgctxt "Today, then the date"
 msgid "Today, %1"
@@ -120,6 +254,10 @@ msgstr ""
 
 #: app/qml/AgendaView.qml
 msgid "Show two more weeks"
+msgstr ""
+
+#: app/qml/Blocked.qml
+msgid "Try again"
 msgstr ""
 
 #: app/qml/CalendarPage.qml
@@ -449,6 +587,11 @@ msgid "This change has not been sent yet."
 msgstr ""
 
 #: app/qml/EventSheet.qml
+msgid ""
+"The server's newest version could not be read. This is the one from before."
+msgstr ""
+
+#: app/qml/EventSheet.qml
 msgid "You can read this calendar, but not change it."
 msgstr ""
 
@@ -504,6 +647,22 @@ msgstr ""
 msgid "Privacy Policy"
 msgstr ""
 
+#: app/qml/Main.qml
+msgid "Close without saving?"
+msgstr ""
+
+#: app/qml/Main.qml
+msgid "What you are writing has not been saved."
+msgstr ""
+
+#: app/qml/Main.qml
+msgid "Close without saving"
+msgstr ""
+
+#: app/qml/Main.qml app/qml/Sheet.qml
+msgid "Keep editing"
+msgstr ""
+
 #: app/qml/MiniMonth.qml
 msgid "Previous month"
 msgstr ""
@@ -547,24 +706,6 @@ msgid "Exit demo"
 msgstr ""
 
 #: app/qml/Notices.qml
-msgid ""
-"Your session has ended. One change is waiting; sign in again to send it."
-msgid_plural ""
-"Your session has ended. %1 changes are waiting; sign in again to send them."
-msgstr[0] ""
-msgstr[1] ""
-
-#: app/qml/Notices.qml
-msgid ""
-"Your session has ended. You can still read your calendar; sign in again to "
-"update it."
-msgstr ""
-
-#: app/qml/Notices.qml
-msgid "Sign in again"
-msgstr ""
-
-#: app/qml/Notices.qml
 msgid "You are offline. One change will be sent when the connection is back."
 msgid_plural ""
 "You are offline. %1 changes will be sent when the connection is back."
@@ -581,8 +722,8 @@ msgstr ""
 
 #: app/qml/Notices.qml
 msgid ""
-"The copy on this device could not be saved. Check the free space. Changes "
-"not sent yet would be lost if the app closes."
+"This device cannot save right now, so changes are refused. Check the free "
+"space. What was saved before is safe."
 msgstr ""
 
 #: app/qml/Notices.qml
@@ -597,13 +738,18 @@ msgstr ""
 
 #: app/qml/Notices.qml
 msgid ""
-"The copy on this device could not be read, so it is fetched again. Changes "
-"that had not been sent are gone."
+"The copy on this device could not be opened. It was put aside, not deleted, "
+"and your calendar is fetched again. Changes in it that had not been sent are "
+"missing here: look, and make them again. Signing out deletes the file."
 msgstr ""
 
 #: app/qml/Notices.qml app/qml/SettingsPage.qml
-msgid "One entry from the server could not be read and is not shown."
-msgid_plural "%1 entries from the server could not be read and are not shown."
+msgid ""
+"One entry from the server could not be read. It is missing, or shown as it "
+"was before."
+msgid_plural ""
+"%1 entries from the server could not be read. They are missing, or shown as "
+"they were before."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -622,6 +768,31 @@ msgid_plural ""
 "yet."
 msgstr[0] ""
 msgstr[1] ""
+
+#: app/qml/Notices.qml
+msgid "The server did not say whether it saved “%1”."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "It holds an entry that cannot be read. Is that yours?"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgctxt "title, date and time"
+msgid "There is one now called “%1”, %2. Is that yours?"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "There is one now called “%1”. Is that yours?"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Yes, it is saved"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "No, save mine too"
+msgstr ""
 
 #: app/qml/Notices.qml
 msgctxt "an item's title, the server's reason"
@@ -698,6 +869,15 @@ msgid "All-day events are announced at %1. Tasks bring their own reminders."
 msgstr ""
 
 #: app/qml/SettingsPage.qml
+msgid "Show titles and places"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid ""
+"Reminders then show them on a locked screen too, where others can read them."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
 msgid "Also while the window is closed"
 msgstr ""
 
@@ -760,30 +940,12 @@ msgid "Updating…"
 msgstr ""
 
 #: app/qml/SettingsPage.qml
-msgid "Sign out"
-msgstr ""
-
-#: app/qml/SettingsPage.qml
 msgctxt "app name, version"
 msgid "%1 %2"
 msgstr ""
 
 #: app/qml/SettingsPage.qml
 msgid "From a link (holidays, another service)"
-msgstr ""
-
-#: app/qml/SettingsPage.qml
-msgid "Sign out?"
-msgstr ""
-
-#: app/qml/SettingsPage.qml
-msgid "One change has not been sent yet and would be lost."
-msgid_plural "%1 changes have not been sent yet and would be lost."
-msgstr[0] ""
-msgstr[1] ""
-
-#: app/qml/SettingsPage.qml
-msgid "The copy on this device is deleted. Your calendars stay on the server."
 msgstr ""
 
 #: app/qml/Sheet.qml
@@ -796,10 +958,6 @@ msgstr ""
 
 #: app/qml/Sheet.qml
 msgid "Discard"
-msgstr ""
-
-#: app/qml/Sheet.qml
-msgid "Keep editing"
 msgstr ""
 
 #: app/qml/SignInForm.qml
@@ -866,6 +1024,24 @@ msgstr ""
 
 #: app/qml/SignIn.qml
 msgid "Back"
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "Sign out?"
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "One change has not been sent yet and would be lost."
+msgid_plural "%1 changes have not been sent yet and would be lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/SignOut.qml
+msgid "The copy on this device is deleted. Your calendars stay on the server."
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "What you were writing would be lost too."
 msgstr ""
 
 #: app/qml/TaskEditor.qml
@@ -967,6 +1143,10 @@ msgstr ""
 
 #: app/qml/TasksPage.qml
 msgid "%1 of %2 done"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "May be out of date"
 msgstr ""
 
 #: app/qml/TasksPage.qml

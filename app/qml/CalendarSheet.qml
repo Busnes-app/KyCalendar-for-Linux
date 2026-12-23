@@ -24,9 +24,9 @@ Sheet {
         App.call(method, params, (ok, err) => { busy = false; if (err) error = err.message; else then(ok) })
     }
     function save() {
-        if (entry) run("calendar.update", { id: entry.id, name: name.text, color: color === (entry.color || U.palette[0]) ? entry.color : color, was: { name: entry.name, color: entry.color } }, () => close())
-        else if (mode === "link") run("calendar.subscribe", { url: link.text, name: name.text, color: color }, () => close())
-        else run("calendar.create", { name: name.text, color: color, tasks: mode === "tasks" }, () => close())
+        if (entry) run("calendar.update", { id: entry.id, name: name.text, color: color === (entry.color || U.palette[0]) ? entry.color : color, was: { name: entry.name, color: entry.color } }, () => finish())
+        else if (mode === "link") run("calendar.subscribe", { url: link.text, name: name.text, color: color }, () => finish())
+        else run("calendar.create", { name: name.text, color: color, tasks: mode === "tasks" }, () => finish())
     }
     T { visible: s.busy; text: s.mode === "link" && !s.entry ? i18n("Your server is reading the calendar. This can take a minute.") : i18n("One moment…"); color: Theme.inkMuted; wrapMode: Text.Wrap; Layout.fillWidth: true }
     ColumnLayout {
@@ -91,7 +91,7 @@ Sheet {
                 if (r.duplicates) text += " " + i18np("One was already here.", "%1 were already here.", r.duplicates)
                 if (r.skipped_count) text += " " + i18np("One line could not be read.", "%1 lines could not be read.", r.skipped_count)
                 if (r.stopped) text += " " + r.stopped
-                s.host.say(text); s.close()
+                s.host.say(text); s.finish()
             })
         }
     }
@@ -100,6 +100,6 @@ Sheet {
         title: i18n("Delete “%1”?", s.entry?.name ?? "")
         text: s.entry?.subscription ? i18n("Its events leave this app. The original calendar stays as it is.") : i18n("Everything in it is deleted for everyone who uses it. This cannot be undone.")
         action: s.entry?.subscription ? i18n("Remove") : i18n("Delete")
-        onAccepted: s.run("calendar.delete", { id: s.entry.id }, () => s.close())
+        onAccepted: s.run("calendar.delete", { id: s.entry.id }, () => s.finish())
     }
 }

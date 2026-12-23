@@ -15,6 +15,8 @@ Item {
     // A tablet, or a laptop folded into one: room for the desktop layout, but fingers use it.
     readonly property bool touch: Kirigami.Settings.tabletMode || Kirigami.Settings.isMobile
     property string section: "calendar"
+    // A form holds something that is not saved, also while an ended session hides it.
+    readonly property bool unsaved: eventEditor.dirty || taskEditor.dirty
     signal said(string text)
 
     function newEvent(date, minutes) { eventEditor.create(date, minutes) }
@@ -97,6 +99,6 @@ Item {
     TaskEditor { id: taskEditor; objectName: "task-editor"; host: a }
     CalendarSheet { id: calendarSheet; objectName: "calendar-sheet"; host: a }
 
-    Shortcut { sequences: [StandardKey.New]; onActivated: a.section === "tasks" ? a.newTask(null) : a.newEvent(page.date, -1) }
-    Shortcut { sequences: [StandardKey.Refresh]; onActivated: App.sync() }
+    Shortcut { enabled: a.visible; sequences: [StandardKey.New]; onActivated: a.section === "tasks" ? a.newTask(null) : a.newEvent(page.date, -1) }
+    Shortcut { enabled: a.visible; sequences: [StandardKey.Refresh]; onActivated: App.sync() }
 }

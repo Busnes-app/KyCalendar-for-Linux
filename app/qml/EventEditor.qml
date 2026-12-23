@@ -25,7 +25,7 @@ Sheet {
 
     title: ref ? i18n("Edit event") : i18n("New event")
     action: i18n("Save")
-    dirty: visible && before !== "" && before !== snapshot()
+    dirty: (visible || held) && before !== "" && before !== snapshot()
     onActed: save()
 
     function snapshot() {
@@ -96,7 +96,7 @@ Sheet {
             f.end = allDay ? U.ds(U.add(to, 1)) : U.iso(to)
         }
         f.repeat = freq === "custom" ? form.repeat : freq === "weekly" && weekdays.length ? { freq: freq, weekdays: weekdays } : { freq: freq }
-        const p = Object.assign({ calendar: calendar.value, fields: f, base: base }, ref ?? {})
+        const p = Object.assign({ calendar: calendar.value, fields: f, base: base, problem: problem }, ref ?? {})
         const list = guests.text.split(/[\s,;]+/).filter(x => x)
         if (guests.visible) p.attendees = list
         busy = true
@@ -104,8 +104,7 @@ Sheet {
             busy = false
             if (err) { error = err.message; return }
             if (!ref) App.setSetting("calendar/last", calendar.value)
-            if (problem) App.call("problem.dismiss", { id: problem }, null)
-            before = ""; close()
+            before = ""; finish()
         })
     }
 

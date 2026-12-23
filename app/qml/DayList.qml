@@ -11,6 +11,6 @@ Sheet {
     function show(d) { day = d; title = U.longDay(U.day(d.date)); open() }
     Repeater {
         model: s.day.all_day.concat(s.day.timed)
-        EventRow { required property var modelData; event: modelData; Layout.fillWidth: true; onClicked: { s.close(); s.host.showEvent(modelData) } }
+        EventRow { required property var modelData; event: modelData; Layout.fillWidth: true; onClicked: { s.finish(); s.host.showEvent(modelData) } }
     }
 }

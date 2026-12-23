@@ -21,7 +21,7 @@ Sheet {
 
     title: task ? i18n("Task") : parentTask ? i18n("New step for “%1”", parentTask.title) : i18n("New task")
     action: readOnly ? "" : i18n("Save")
-    dirty: visible && !readOnly && before !== "" && before !== snapshot()
+    dirty: (visible || held) && !readOnly && before !== "" && before !== snapshot()
     onActed: save()
     function snapshot() { return JSON.stringify([name.text, notes.text, list.value, hasDue, hasTime, due.getTime(), priority.value, repeat.value, remind.value]) }
 
@@ -60,7 +60,7 @@ Sheet {
         fill(p.task)
         if (!name.text) name.text = p.title
     }
-    function save() {
+    function save(then) {
         error = ""
         const was = task ?? {}, f = {}
         const when = hasDue ? (hasTime ? U.iso(due) : U.ds(due)) : ""
@@ -76,11 +76,11 @@ Sheet {
         else if (set === -1 && old.length && !(remind.value === -2)) f.reminders = []
         if (parentTask) f.parent = parentTask.uid
         busy = true
-        App.call("task.save", { calendar: list.value, uid: was.uid ?? "", base: task, fields: f }, (ok, err) => {
+        App.call("task.save", { calendar: list.value, uid: was.uid ?? "", base: task, fields: f, problem: problem }, (ok, err) => {
             busy = false
             if (err) { error = err.message; return }
-            if (problem) App.call("problem.dismiss", { id: problem }, null)
-            before = ""; close()
+            before = ""; finish()
+            if (then) then()
         })
     }
 
@@ -133,13 +133,18 @@ Sheet {
         objectName: "task-step"
         visible: !!s.task && !s.readOnly && (s.task.depth ?? 0) < 2 && s.task.status !== "COMPLETED"
         glyph: "plus"; text: i18n("Add a step"); Layout.fillWidth: true
-        onClicked: { const t = s.task; s.before = ""; s.close(); s.host.newTask(t) }
+        // What was changed here is saved first.
+        onClicked: {
+            const t = s.task, step = () => s.host.newTask(t)
+            if (s.dirty) s.save(step)
+            else { s.finish(); step() }
+        }
     }
     Btn { objectName: "task-delete"; visible: !!s.task && !s.readOnly; glyph: "trash"; kind: "danger"; text: i18n("Delete"); Layout.fillWidth: true; onClicked: sure.open() }
     Confirm {
         id: sure
         title: i18n("Delete “%1”?", s.task?.title ?? "")
         action: i18n("Delete")
-        onAccepted: App.call("task.delete", { calendar: s.task.calendar_id, uid: s.task.uid, etag: s.task.etag }, (ok, err) => { if (err) s.error = err.message; else { s.before = ""; s.close() } })
+        onAccepted: App.call("task.delete", { calendar: s.task.calendar_id, uid: s.task.uid, etag: s.task.etag }, (ok, err) => { if (err) s.error = err.message; else { s.before = ""; s.finish() } })
     }
 }

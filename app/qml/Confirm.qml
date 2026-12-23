@@ -11,6 +11,8 @@ C.Popup {
     property string action
     property string second
     property string cancel: i18n("Cancel")
+    readonly property bool shut: !!App.status.expired
+    onShutChanged: if (shut) close()
     signal accepted()
     signal secondAccepted()
     parent: C.Overlay.overlay
