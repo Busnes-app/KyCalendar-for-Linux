@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -26,7 +28,8 @@ type Error struct {
 	Status int    `json:"status,omitempty"`
 	Code   string `json:"code"`
 	Msg    string `json:"message"`
-	// sent: the request may have reached the server, so a create must not simply be repeated.
+	// sent: the request may have reached the server and nobody knows what came of it, so a create must
+	// not simply be repeated.
 	sent bool
 }
 
@@ -70,6 +73,9 @@ func (c *client) get(ctx context.Context, path string, q url.Values, out any) er
 // token, or says that the session has ended.
 func (c *client) do(ctx context.Context, method, path string, q url.Values, etag string, body, out any) (*http.Response, error) {
 	resp, err := c.once(ctx, method, path, q, etag, body, out)
+	if known, ok := err.(*Error); ok && method == http.MethodGet {
+		known.sent = false // reading changes nothing
+	}
 	if c.session == nil || codeOf(err) != "csrf_failed" {
 		return resp, err
 	}
@@ -77,6 +83,9 @@ func (c *client) do(ctx context.Context, method, path string, q url.Values, etag
 		Authenticated bool `json:"authenticated"`
 	}
 	fresh, meErr := c.once(ctx, http.MethodGet, "/api/auth/me", nil, "", nil, &me)
+	if known, ok := meErr.(*Error); ok {
+		known.sent = false // the request itself was refused before
+	}
 	if meErr != nil && statusOf(meErr) != http.StatusForbidden {
 		return nil, meErr
 	}
@@ -151,6 +160,10 @@ func (c *client) once(ctx context.Context, method, path string, q url.Values, et
 			req.Header.Set(csrfHeader, c.session.CSRF)
 		}
 	}
+	// Whether any of it went out: a server that was never reached has stored nothing.
+	var reached atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { reached.Store(true) }}))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, errCertFloor) {
@@ -159,7 +172,7 @@ func (c *client) once(ctx context.Context, method, path string, q url.Values, et
 		if errors.As(err, new(*tls.CertificateVerificationError)) {
 			return nil, fail("bad_certificate", "This server's certificate could not be verified.")
 		}
-		return nil, &Error{Code: "offline", Msg: "The server could not be reached.", sent: true}
+		return nil, &Error{Code: "offline", Msg: "The server could not be reached.", sent: reached.Load()}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
@@ -254,7 +267,8 @@ func answerError(status int, raw []byte) *Error {
 			code = "refused"
 		}
 	}
-	return &Error{Status: status, Code: code, Msg: messages[code]}
+	// After a 5xx nobody knows: the answer may be a proxy's, and the server behind it may have stored it.
+	return &Error{Status: status, Code: code, Msg: messages[code], sent: status >= 500 && code != "quota"}
 }
 
 // retryable reports a failure that may pass by itself: no connection, or a busy server.
@@ -268,7 +282,7 @@ func retryable(err error) bool {
 // page in between), so the change is kept and sent again.
 func refused(err error) bool {
 	switch codeOf(err) {
-	case "offline", "weak_certificate", "bad_certificate", "signed_out", "csrf_failed", "password_change_required", "export_only", "org_not_active":
+	case "offline", "weak_certificate", "bad_certificate", "signed_out", "csrf_failed", "password_change_required", "export_only", "org_not_active", "not_saved", "ask":
 		return false
 	case "quota", "invite_limit":
 		return true

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -29,16 +30,16 @@ type Engine struct {
 	signIn SignIn
 
 	dir     string
+	held    *os.File // this process's lock on dir
 	viewer  *time.Location
 	state   *State // nil while signed out
 	session *Session
 	store   *store // nil: the session is kept in memory only
 	key     []byte
 	demo    *demo
-	expired bool // the server ended the session; the offline copy stays readable
+	expired bool // the server ended the session: nothing opens before the next sign-in
 	offline bool
 	saveErr bool
-	lost    bool                // the offline copy could not be read, and what waited in it is gone
 	extra   map[string]Month    // months outside the window, kept in memory only
 	own     map[version]version // what this device's own changes made of each version
 	sending int64               // the queued change on the wire, 0 for none
@@ -132,6 +133,9 @@ func init() {
 		"task.save":          method((*Engine).saveTask),
 		"task.delete":        method((*Engine).deleteTask),
 		"problem.dismiss":    method((*Engine).dismissProblem),
+		"unclear.answer":     method((*Engine).answerUnclear),
+		"aside.seen":         method((*Engine).seeAside),
+		"leaving":            method((*Engine).leaving),
 		"reminders":          method((*Engine).reminders),
 	}
 }
@@ -140,13 +144,47 @@ func (e *Engine) start(p struct {
 	Dir  string `json:"dir"`
 	Zone string `json:"zone"`
 }) (any, error) {
+	if err := e.take(p.Dir); err != nil {
+		return nil, err
+	}
+	free := e.quiet()
 	e.mu.Lock()
-	e.dir = p.Dir
+	e.reset() // a start knows no account
 	e.mu.Unlock()
+	free()
 	if _, err := e.setZone(zoneParam{p.Zone}); err != nil {
 		return nil, err
 	}
 	return e.status(), nil
+}
+
+// take makes dir this process's own before anything in it is read. Two copies of the app would undo each
+// other's work.
+func (e *Engine) take(dir string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if dir == "" || e.held != nil && dir == e.dir {
+		e.dir = dir
+		return nil
+	}
+	held, busy, err := lockFolder(dir)
+	if busy {
+		return fail("running", "The app is already open on this device. Go to its window, or close it first.")
+	}
+	if err != nil {
+		return fail("folder", "The app's folder cannot be used safely: it is not there, or others may write to it or to a folder above it. Nothing was opened.")
+	}
+	e.release()
+	e.dir, e.held = dir, held
+	return nil
+}
+
+// release gives the folder up. The caller holds mu.
+func (e *Engine) release() {
+	if e.held != nil {
+		e.held.Close()
+		e.held = nil
+	}
 }
 
 type zoneParam struct {
@@ -173,7 +211,8 @@ type Status struct {
 	Offline     bool           `json:"offline"`
 	MemoryOnly  bool           `json:"memory_only"`
 	SaveFailed  bool           `json:"save_failed"`
-	CopyLost    bool           `json:"copy_lost"`
+	Aside       int            `json:"aside"`   // copies that did not open, put aside and not yet told of
+	Leaving     bool           `json:"leaving"` // a sign-out has not finished
 	Scheduling  bool           `json:"scheduling"`
 	Origin      string         `json:"origin"`
 	Username    string         `json:"username"`
@@ -186,6 +225,16 @@ type Status struct {
 	Invitations int            `json:"invitations"`
 	Calendars   []CalendarView `json:"calendars"`
 	Problems    []Problem      `json:"problems"`
+	Unclear     []Unclear      `json:"unclear"`
+}
+
+// Unclear is a new item of which nobody knows whether the server stored it, and the item there that may
+// be it, if one was seen.
+type Unclear struct {
+	ID    int64  `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Like  *Alike `json:"like,omitempty"`
 }
 
 type CalendarView struct {
@@ -203,15 +252,23 @@ func (e *Engine) status() Status {
 }
 
 func (e *Engine) statusLocked() Status {
-	s := Status{Hosted: hosted, Zone: e.viewer.String(), Calendars: []CalendarView{}, Problems: []Problem{}}
+	s := Status{Hosted: hosted, Zone: e.viewer.String(), Calendars: []CalendarView{}, Problems: []Problem{}, Unclear: []Unclear{}}
+	s.Leaving = e.dir != "" && isLeaving(e.dir)
 	st := e.state
 	if st == nil {
 		return s
 	}
 	s.SignedIn, s.Demo, s.Expired, s.Offline = true, e.demo != nil, e.expired, e.offline
 	s.MemoryOnly, s.SaveFailed = e.demo == nil && e.store == nil, e.saveErr
-	s.Origin, s.Username, s.Email = st.Origin, st.Username, st.Email
-	s.Scheduling, s.Pending, s.Sealed, s.Unread, s.CopyLost = st.Scheduling, len(st.Outbox), st.Sealed, st.Unread, e.lost
+	s.Origin, s.Username, s.Pending = st.Origin, st.Username, len(st.Outbox)
+	if e.store != nil {
+		s.Aside = max(0, len(e.store.aside())-st.AsideSeen)
+	}
+	if e.expired { // who may sign in again and how much waits, and nothing of what is in the calendar
+		s.Pending += len(st.Problems)
+		return s
+	}
+	s.Email, s.Scheduling, s.Sealed, s.Unread = st.Email, st.Scheduling, st.Sealed, st.Unread
 	for _, m := range e.extra {
 		s.Unread += m.Unread
 	}
@@ -223,6 +280,15 @@ func (e *Engine) statusLocked() Status {
 			Writable: c.writable(), Events: c.holds("VEVENT"), Tasks: c.holds("VTODO")})
 	}
 	s.Problems = append(s.Problems, st.Problems...)
+	for _, op := range st.Outbox {
+		if op.Ask != nil {
+			u := Unclear{ID: op.ID, Kind: op.Kind, Title: op.Title}
+			if len(op.Ask.Like) > 0 {
+				u.Like = &op.Ask.Like[0]
+			}
+			s.Unclear = append(s.Unclear, u)
+		}
+	}
 	for _, ev := range e.invitationsLocked() {
 		if ev.MyStatus == "NEEDS-ACTION" {
 			s.Invitations++
@@ -260,24 +326,36 @@ func (e *Engine) doSignIn(p struct {
 		return nil, errSignedOut
 	}
 	same := e.demo == nil && e.state != nil && e.state.Origin == s.Origin && e.state.UserID == s.UserID
+	if !same && e.demo == nil && e.state != nil && len(e.state.Outbox)+len(e.state.Problems) > 0 {
+		go e.logOut(*s)
+		return nil, fail("unsent", "This is another account than the one before, which has changes that have not been sent. Nothing was changed. Sign out first if those changes may go.")
+	}
 	if !same && e.store != nil {
 		if err := e.store.remove(); err != nil {
 			go e.logOut(*s)
 			return nil, fail("store", "The offline copy of the last account could not be deleted, so nobody else was signed in.")
 		}
 	}
-	if e.session != nil && e.session.Cookie != s.Cookie && !e.expired {
+	if !same && e.session != nil && !e.expired {
 		go e.logOut(*e.session)
 	}
 	if !same {
 		e.reset()
 		e.key = newStoreKey()
 	}
+	before, ended, offline := e.session, e.expired, e.offline
 	e.session, e.expired, e.offline = s, false, false
-	if err := e.attach(p.Persist); err != nil {
-		e.reset()
+	if err := e.attach(p.Persist, false); err != nil {
+		if same { // what waits to be sent stays, here and on the disk
+			e.session, e.expired, e.offline = before, ended, offline
+		} else {
+			e.reset()
+		}
 		go e.logOut(*s)
 		return nil, err
+	}
+	if same && before != nil && before.Cookie != s.Cookie && !ended {
+		go e.logOut(*before)
 	}
 	// A copy: signing out wipes the engine's own key while this answer may still be on its way.
 	kept := *s
@@ -295,24 +373,37 @@ func (e *Engine) checkServer(p struct {
 	return map[string]string{"origin": origin}, nil
 }
 
-// attach opens the account's store and loads its offline copy.
-func (e *Engine) attach(persist bool) error {
+// attach opens the account's store and loads its offline copy. resumed: with the session kept from before,
+// and not a new sign-in.
+func (e *Engine) attach(persist, resumed bool) error {
 	s := e.session
 	if persist && e.dir != "" {
 		st, err := openStore(e.dir, s.Origin, s.UserID, e.key)
 		if err != nil {
 			return fail("store", "The offline copy could not be opened.")
 		}
-		e.store = st
 		if e.state == nil {
-			// A copy that cannot be read (another key, or damage) is replaced by a fresh sync, and
-			// the status says so: changes that waited in it are gone.
-			e.state, err = st.load()
-			e.lost = err != nil
+			loaded, err := st.loadPatiently()
+			if errors.Is(err, errStore) {
+				// Another key, or damage. The file may hold changes that were never sent, so it is kept
+				// under another name, and the status says so. Nothing is written before that.
+				if st.setAside(e.now()) != nil {
+					return fail("store", "The copy on this device could not be read, and it could not be put aside either. Nothing was changed. Check the free space, then try again.")
+				}
+			} else if err != nil {
+				return fail("store", "The copy on this device could not be read just now. Nothing was changed. Try again.")
+			}
+			e.state = loaded
 		}
+		e.store = st
 	}
 	if e.state == nil {
 		e.state = newState()
+	}
+	if resumed {
+		e.expired = e.state.Ended // a refusal holds until somebody signs in, also after a restart
+	} else {
+		e.state.Ended = false
 	}
 	e.state.Origin, e.state.UserID, e.state.Username, e.state.Email = s.Origin, s.UserID, s.Username, s.Email
 	e.seen = e.now()
@@ -336,7 +427,7 @@ func (e *Engine) resume(p struct {
 	defer e.mu.Unlock()
 	e.reset()
 	e.session, e.key = s, slices.Clone(p.Secret.StoreKey)
-	if err := e.attach(true); err != nil {
+	if err := e.attach(true, true); err != nil {
 		e.reset()
 		return nil, err
 	}
@@ -348,7 +439,7 @@ func (e *Engine) reset() {
 	clear(e.key)
 	e.left++
 	e.state, e.session, e.store, e.key, e.demo, e.extra, e.own = nil, nil, nil, nil, nil, nil, nil
-	e.expired, e.offline, e.saveErr, e.lost = false, false, false, false
+	e.expired, e.offline, e.saveErr = false, false, false
 	e.http.CloseIdleConnections()
 }
 
@@ -388,14 +479,42 @@ func (e *Engine) signOut(none) (any, error) {
 	ended := s.Cookie == "" || e.logOut(s)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var err error
 	if e.store != nil {
-		if err := e.store.remove(); err != nil {
-			e.expired = e.expired || ended
-			return nil, fail("store", "The copy on this device could not be deleted, so you are still signed in here.")
+		err = e.store.removeAll()
+	} else if e.state == nil && e.dir != "" && isLeaving(e.dir) { // a sign-out goes on after a restart
+		err = removeFiles(everyCopy(e.dir)...)
+	}
+	if err != nil {
+		if e.state == nil {
+			return nil, fail("store", "The copy on this device could not be deleted, so signing out did not finish. The app tries again when it starts.")
 		}
+		// Still signed in, so work done from now on must not go at the next start.
+		e.expired = e.expired || ended
+		if e.dir != "" {
+			_ = setLeaving(e.dir, false)
+		}
+		return nil, fail("store", "The copy on this device could not be deleted, so you are still signed in here.")
 	}
 	e.reset()
 	return map[string]bool{"server_session_ended": ended}, nil
+}
+
+// leaving writes down that an account is being left, before anything of it is touched, or that this is over.
+func (e *Engine) leaving(p struct {
+	On bool `json:"on"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dir == "" {
+		return none{}, nil
+	}
+	if err := setLeaving(e.dir, p.On); err != nil && p.On {
+		return nil, fail("not_saved", "This device could not write down that you are signing out, so nothing was changed. Check the free space, then try again.")
+	} else if err != nil {
+		return nil, fail("store", "Signing out finished, but its note could not be deleted. The app may sign you out once more when it starts.")
+	}
+	return none{}, nil
 }
 
 // keepInMemory drops the offline copy but not the session: its key could not be kept safely.
@@ -412,10 +531,34 @@ func (e *Engine) keepInMemory(none) (any, error) {
 	return e.statusLocked(), nil
 }
 
-func (e *Engine) save() {
+// save writes the state down and reports whether it is on the disk, or meant to be in memory only.
+func (e *Engine) save() bool {
 	if e.store != nil {
 		e.saveErr = e.store.save(e.state) != nil
 	}
+	return !e.saveErr
+}
+
+var errNotSaved = fail("not_saved", "This device could not save it, so nothing was changed. Check the free space, then try again.")
+
+// change makes a change to the state and answers nil once that is on the disk. Otherwise the state is
+// what it was, in memory as on the disk. The caller holds mu.
+func (e *Engine) change(f func()) error {
+	before := e.state.copy()
+	f()
+	if !e.save() {
+		e.state = before
+		return errNotSaved
+	}
+	return nil
+}
+
+// open reports why nothing of the account may be shown or changed. The caller holds mu.
+func (e *Engine) open() error {
+	if e.state == nil || e.expired {
+		return errSignedOut
+	}
+	return nil
 }
 
 var errSignedOut = fail("signed_out", "Sign in to continue.")
@@ -449,14 +592,14 @@ func (e *Engine) view(p struct {
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
-	first, err := time.ParseInLocation(time.DateOnly, p.From, e.viewer)
+	first, err := dayStart(p.From, e.viewer)
 	if err != nil || p.Days < 1 || p.Days > 100 {
 		return nil, fail("bad_request", "The dates were not understood.")
 	}
-	to := first.AddDate(0, 0, p.Days)
+	to := nextDay(first, p.Days)
 	events := slices.DeleteFunc(e.between(first, to), func(ev Event) bool { return e.state.Hidden[ev.CalendarID] })
 	days := layoutDays(events, first, p.Days, p.MinMinutes, e.viewer, func(ev *Event) (string, string) {
 		c := e.state.calendar(ev.CalendarID)
@@ -493,23 +636,32 @@ func (e *Engine) showCalendar(p struct {
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
-	if p.Visible {
-		delete(e.state.Hidden, p.ID)
-	} else {
-		e.state.Hidden[p.ID] = true
+	if err := e.change(func() {
+		if p.Visible {
+			delete(e.state.Hidden, p.ID)
+		} else {
+			e.state.Hidden[p.ID] = true
+		}
+	}); err != nil {
+		return nil, err
 	}
-	e.save()
 	return e.statusLocked(), nil
 }
 
-// queue adds a change to the outbox. The caller holds mu.
-func (e *Engine) queue(op Op) {
-	op.ID = e.state.id()
-	e.state.Outbox = append(e.state.Outbox, op)
-	e.save()
+// queue adds a change to the outbox, in place of the problem it was made from, if any. The caller holds mu.
+func (e *Engine) queue(op Op, problem int64) error {
+	return e.change(func() {
+		op.ID = e.state.id()
+		e.state.Outbox = append(e.state.Outbox, op)
+		e.state.dropProblem(problem)
+	})
+}
+
+func (s *State) dropProblem(id int64) {
+	s.Problems = slices.DeleteFunc(s.Problems, func(p Problem) bool { return p.ID == id })
 }
 
 func localUID(id int64) string { return "local:" + time.Unix(id, 0).UTC().Format("20060102150405") }
@@ -578,8 +730,8 @@ var errGone = fail("not_found", "This event is no longer there.")
 
 // writableEvent loads the event an edit names. The caller holds mu.
 func (e *Engine) writableEvent(r eventRef) (*Event, error) {
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	ev := e.find(r.Calendar, e.name(r.Calendar, r.UID), r.RID)
 	if ev == nil || r.Scope == "this" && ev.RecurrenceID != r.RID {
@@ -617,12 +769,13 @@ func (e *Engine) saveEvent(p struct {
 	eventRef
 	Fields    Fields    `json:"fields"`
 	Attendees *[]string `json:"attendees"`
-	Base      *Form     `json:"base"` // what event.edit gave; required for a change
+	Base      *Form     `json:"base"`    // what event.edit gave; required for a change
+	Problem   int64     `json:"problem"` // the refused change this one takes the place of
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	p.Fields.Title = strings.TrimSpace(p.Fields.Title)
 	if p.Fields.Title == "" {
@@ -645,7 +798,7 @@ func (e *Engine) saveEvent(p struct {
 		return nil, fail("invalid", "The end must not be before the start.")
 	}
 	if p.UID == "" {
-		return e.createEvent(p.Calendar, p.Fields, p.Attendees)
+		return e.createEvent(p.Calendar, p.Fields, p.Attendees, p.Problem)
 	}
 	if p.Scope != "this" {
 		p.Scope, p.RID = "all", ""
@@ -680,12 +833,14 @@ func (e *Engine) saveEvent(p struct {
 	if e.demo != nil {
 		return map[string]string{"uid": p.UID}, e.demo.update(p.eventRef, p.Fields, p.Attendees, e.now())
 	}
-	e.queue(Op{Kind: "event.update", Calendar: p.Calendar, UID: p.UID, ETag: etag, Scope: p.Scope, RID: p.RID,
-		Fields: &p.Fields, Base: &base, Attendees: p.Attendees, Guests: p.Base.Guests, Title: p.Fields.Title})
+	if err := e.queue(Op{Kind: "event.update", Calendar: p.Calendar, UID: p.UID, ETag: etag, Scope: p.Scope, RID: p.RID,
+		Fields: &p.Fields, Base: &base, Attendees: p.Attendees, Guests: p.Base.Guests, Title: p.Fields.Title}, p.Problem); err != nil {
+		return nil, err
+	}
 	return map[string]string{"uid": p.UID}, nil
 }
 
-func (e *Engine) createEvent(calendar string, f Fields, attendees *[]string) (any, error) {
+func (e *Engine) createEvent(calendar string, f Fields, attendees *[]string, problem int64) (any, error) {
 	c := e.state.calendar(calendar)
 	if c == nil || !c.writable() || !c.holds("VEVENT") {
 		return nil, fail("read_only", "Choose a calendar you can add events to.")
@@ -703,24 +858,26 @@ func (e *Engine) createEvent(calendar string, f Fields, attendees *[]string) (an
 		e.demo.add(l, attendees)
 		return map[string]string{"uid": uid}, nil
 	}
-	e.queue(Op{Kind: "event.create", Calendar: calendar, UID: uid, Fields: &f, Attendees: attendees, Title: f.Title})
+	if err := e.queue(Op{Kind: "event.create", Calendar: calendar, UID: uid, Fields: &f, Attendees: attendees, Title: f.Title}, problem); err != nil {
+		return nil, err
+	}
 	return map[string]string{"uid": uid}, nil
 }
 
 // dropUnsent removes every queued change to an item the server has never seen. It reports false
 // when the item's create is on the wire or may already have arrived.
-func (e *Engine) dropUnsent(uid string) bool {
+func (e *Engine) dropUnsent(uid string) (bool, error) {
 	if !isLocal(uid) {
-		return false
+		return false, nil
 	}
 	for _, op := range e.state.Outbox {
-		if op.UID == uid && (op.ID == e.sending || op.Uncertain) {
-			return false
+		if op.UID == uid && (op.ID == e.sending || op.Uncertain || op.Done != nil) {
+			return false, nil
 		}
 	}
-	e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(op Op) bool { return op.UID == uid })
-	e.save()
-	return true
+	return true, e.change(func() {
+		e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(op Op) bool { return op.UID == uid })
+	})
 }
 
 func (e *Engine) deleteEvent(r eventRef) (any, error) {
@@ -740,11 +897,12 @@ func (e *Engine) deleteEvent(r eventRef) (any, error) {
 		return nil, err
 	}
 	r.UID = ev.UID
-	if r.Scope == "all" && e.dropUnsent(r.UID) {
-		return none{}, nil
+	if r.Scope == "all" {
+		if gone, err := e.dropUnsent(r.UID); gone || err != nil {
+			return none{}, err
+		}
 	}
-	e.queue(Op{Kind: "event.delete", Calendar: r.Calendar, UID: r.UID, ETag: ev.ETag, Scope: r.Scope, RID: r.RID, Title: ev.Title})
-	return none{}, nil
+	return none{}, e.queue(Op{Kind: "event.delete", Calendar: r.Calendar, UID: r.UID, ETag: ev.ETag, Scope: r.Scope, RID: r.RID, Title: ev.Title}, 0)
 }
 
 func (e *Engine) rsvp(p struct {
@@ -773,8 +931,7 @@ func (e *Engine) rsvp(p struct {
 		return nil, err
 	}
 	asked := ev.fields(p.Scope, e.viewer) // the times this answers
-	e.queue(Op{Kind: "event.rsvp", Calendar: p.Calendar, UID: ev.UID, ETag: ev.ETag, Scope: p.Scope, RID: p.RID, Base: &asked, Partstat: p.Answer, Title: ev.Title})
-	return none{}, nil
+	return none{}, e.queue(Op{Kind: "event.rsvp", Calendar: p.Calendar, UID: ev.UID, ETag: ev.ETag, Scope: p.Scope, RID: p.RID, Base: &asked, Partstat: p.Answer, Title: ev.Title}, 0)
 }
 
 // invitationsLocked lists each meeting someone else invited the person to once, by its next
@@ -812,8 +969,8 @@ func boolInt(b bool) int {
 func (e *Engine) invitations(none) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
 	return e.invitationsLocked(), nil
 }
@@ -823,11 +980,76 @@ func (e *Engine) dismissProblem(p struct {
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == nil {
-		return nil, errSignedOut
+	if err := e.open(); err != nil {
+		return nil, err
 	}
-	e.state.Problems = slices.DeleteFunc(e.state.Problems, func(x Problem) bool { return x.ID == p.ID })
-	e.save()
+	if err := e.change(func() { e.state.dropProblem(p.ID) }); err != nil {
+		return nil, err
+	}
+	return e.statusLocked(), nil
+}
+
+// answerUnclear takes the person's word on a new item whose first try had no clear answer: the one on the
+// server is it, or it is not and this one is sent.
+func (e *Engine) answerUnclear(p struct {
+	ID   int64 `json:"id"`
+	Same bool  `json:"same"`
+}) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.open(); err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(e.state.Outbox, func(op Op) bool { return op.ID == p.ID && op.Ask != nil })
+	if i < 0 {
+		return e.statusLocked(), nil
+	}
+	op := e.state.Outbox[i]
+	like := op.Ask.Like
+	var err error
+	switch {
+	case p.Same && len(like) > 0:
+		err = e.stored(op, like[0].saved)
+	case p.Same: // it is among the entries nobody can read, so later changes to it go back to the person
+		err = e.change(func() {
+			e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(o Op) bool {
+				if o.Calendar != op.Calendar || o.UID != op.UID {
+					return false
+				}
+				if o.ID != op.ID && !strings.HasSuffix(o.Kind, ".delete") {
+					e.state.Problems = append(e.state.Problems, e.problem(o, nil, fail("unreadable", "The server's copy of it cannot be read, so this later change was not sent.")))
+				}
+				return true
+			})
+		})
+	default:
+		err = e.change(func() {
+			o := &e.state.Outbox[i]
+			if len(like) > 0 {
+				o.Known = append(slices.Clone(o.Known), like[0].UID)
+				like = like[1:]
+			}
+			o.Ask = &Ask{Like: like}
+			if len(like) == 0 {
+				o.Ask, o.Uncertain = nil, false
+			}
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return e.statusLocked(), nil
+}
+
+// seeAside remembers that the person was told of the copies put aside.
+func (e *Engine) seeAside(none) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != nil && e.store != nil {
+		if err := e.change(func() { e.state.AsideSeen = len(e.store.aside()) }); err != nil {
+			return nil, err
+		}
+	}
 	return e.statusLocked(), nil
 }
 
@@ -853,7 +1075,7 @@ func (e *Engine) reminders(p struct {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := []Alert{}
-	if e.state == nil {
+	if e.open() != nil {
 		return out, nil
 	}
 	now := e.now()
@@ -869,7 +1091,7 @@ func (e *Engine) reminders(p struct {
 			}
 			at := start.Add(-lead)
 			if ev.AllDay {
-				at = time.Date(start.Year(), start.Month(), start.Day(), 9, 0, 0, 0, e.viewer)
+				at, _ = taskTime(ev.Start, e.viewer)
 			}
 			if due(at) {
 				out = append(out, Alert{ID: ev.UID + "/" + ev.Start, Kind: "event", Title: ev.Title, Start: ev.Start, AllDay: ev.AllDay, Location: ev.Location})
@@ -902,10 +1124,11 @@ func (e *Engine) reminders(p struct {
 	return out, nil
 }
 
-// taskTime reads a due or start value; a date alone means 9:00 that day.
+// taskTime reads a due or start value; a date alone means 9:00 on the clock that day, also when the
+// clock changed that night.
 func taskTime(s string, viewer *time.Location) (time.Time, error) {
-	if d, err := time.ParseInLocation(time.DateOnly, s, viewer); err == nil {
-		return d.Add(9 * time.Hour), nil
+	if d, err := time.Parse(time.DateOnly, s); err == nil {
+		return time.Date(d.Year(), d.Month(), d.Day(), 9, 0, 0, 0, viewer), nil
 	}
 	return time.Parse(time.RFC3339, s)
 }

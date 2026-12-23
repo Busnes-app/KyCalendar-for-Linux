@@ -2,6 +2,7 @@
 #include <QDBusMessage>
 #include <QObject>
 #include <QSettings>
+#include <QTimer>
 
 // Reminders while the window is closed: with the person's yes, the app starts hidden with the
 // session and stays alive without a window. The desktop decides through its Background portal.
@@ -12,7 +13,8 @@ class Background : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
-    explicit Background(QSettings *settings, QObject *parent = nullptr);
+    // answerMs: how long the desktop may take, with the person reading its question.
+    explicit Background(QSettings *settings, QObject *parent = nullptr, int answerMs = 120000);
     bool enabled() const;
     bool busy() const { return m_busy; }
     QString error() const { return m_error; }
@@ -27,8 +29,11 @@ private Q_SLOTS:
 
 private:
     void apply(bool on, const QString &error = {});
+    void forget();
     QSettings *m_settings;
     QString m_error;
+    QString m_path; // where the answer to the newest request arrives
+    QTimer m_deadline;
     bool m_busy = false;
     bool m_wanted = false;
 };

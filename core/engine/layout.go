@@ -33,7 +33,7 @@ type Day struct {
 func layoutDays(events []Event, first time.Time, count, minMinutes int, viewer *time.Location, info func(*Event) (color, name string)) []Day {
 	days := make([]Day, count)
 	for i := range days {
-		days[i] = Day{Date: first.AddDate(0, 0, i).Format(time.DateOnly), AllDay: []Segment{}, Timed: []Segment{}}
+		days[i] = Day{Date: nextDay(first, i).Format(time.DateOnly), AllDay: []Segment{}, Timed: []Segment{}}
 	}
 	for i := range events {
 		e := &events[i]
@@ -44,8 +44,8 @@ func layoutDays(events []Event, first time.Time, count, minMinutes int, viewer *
 		color, name := info(e)
 		long := !e.AllDay && end.Sub(start) >= 24*time.Hour
 		for d := range days {
-			day := first.AddDate(0, 0, d)
-			next := first.AddDate(0, 0, d+1)
+			day := nextDay(first, d)
+			next := nextDay(first, d+1)
 			if !start.Before(next) || end.Before(day) || end.Equal(day) && !start.Equal(end) {
 				continue
 			}

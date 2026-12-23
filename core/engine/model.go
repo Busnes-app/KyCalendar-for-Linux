@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"time"
@@ -69,6 +70,8 @@ type Event struct {
 	MeetingURL   string     `json:"meeting_url,omitempty"`
 	Files        []Link     `json:"files,omitempty"`
 	Pending      bool       `json:"pending,omitempty"`
+	// Stale: the server's newer entry could not be read, or it may be the one that could not.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // span is the occurrence's absolute time; an all-day one covers its days in viewer.
@@ -79,8 +82,8 @@ func (e *Event) span(viewer *time.Location) (start, end time.Time, ok bool) {
 func spanOf(start, end string, allDay bool, viewer *time.Location) (s, e time.Time, ok bool) {
 	var err1, err2 error
 	if allDay {
-		s, err1 = time.ParseInLocation(time.DateOnly, start, viewer)
-		e, err2 = time.ParseInLocation(time.DateOnly, end, viewer)
+		s, err1 = dayStart(start, viewer)
+		e, err2 = dayStart(end, viewer)
 	} else {
 		s, err1 = time.Parse(time.RFC3339, start)
 		e, err2 = time.Parse(time.RFC3339, end)
@@ -161,6 +164,7 @@ type Task struct {
 	Subtasks     int        `json:"subtasks,omitempty"`
 	SubtasksDone int        `json:"subtasks_done,omitempty"`
 	Pending      bool       `json:"pending,omitempty"`
+	Stale        bool       `json:"stale,omitempty"` // as for an event
 }
 
 // TaskFields is one task edit (tasks.Fields): an absent field keeps its value, an empty one
@@ -231,9 +235,35 @@ type Op struct {
 	TaskBase  *Task       `json:"task_base,omitempty"`
 	Title     string      `json:"title"`
 	Tries     int         `json:"tries,omitempty"`
-	// Uncertain: a create was sent and no answer came. It is looked for before it is sent again.
-	Uncertain bool     `json:"uncertain,omitempty"`
-	Known     []string `json:"known,omitempty"`
+	// Uncertain: a create may have reached the server at Sent, and nobody knows whether it was stored.
+	// This is on the disk before the request goes out. Known are the items that were there before.
+	Uncertain bool      `json:"uncertain,omitempty"`
+	Sent      time.Time `json:"sent,omitzero"`
+	Known     []string  `json:"known,omitempty"`
+	// Ask: something on the server may be this item. Only the person can tell, so it waits for them.
+	Ask *Ask `json:"ask,omitempty"`
+	// Done is the server's yes, kept while this device cannot write down that the change is sent.
+	Done *saved `json:"done,omitempty"`
+}
+
+// saved is what the server answers to a change it stored.
+type saved struct {
+	UID  string `json:"uid"`
+	ETag string `json:"etag"`
+}
+
+// Ask is a question about a create without an answer. An empty Like means that the server's list holds
+// an entry nobody can read.
+type Ask struct {
+	Like []Alike `json:"like,omitempty"`
+}
+
+// Alike is an item on the server that may be the one that was sent.
+type Alike struct {
+	saved
+	Title  string `json:"title"`
+	Start  string `json:"start,omitempty"`
+	AllDay bool   `json:"all_day,omitempty"`
 }
 
 // Problem is a change the server refused for good; the person decides what happens to it. UID is set
@@ -272,9 +302,19 @@ type State struct {
 	Unread     int             `json:"unread"` // entries of the last sync that could not be read
 	LastSync   time.Time       `json:"last_sync"`
 	NextID     int64           `json:"next_id"`
+	Ended      bool            `json:"ended,omitempty"`      // the server ended the session: closed until the next sign-in
+	AsideSeen  int             `json:"aside_seen,omitempty"` // how many copies put aside the person has been told of
 }
 
 func newState() *State { return &State{Version: 1, Hidden: map[string]bool{}, NextID: 1} }
+
+// copy is the state as it is now. Lists read from the server are replaced and never changed in place, so
+// both may share those.
+func (s *State) copy() *State {
+	out := *s
+	out.Outbox, out.Problems, out.Hidden = slices.Clone(s.Outbox), slices.Clone(s.Problems), maps.Clone(s.Hidden)
+	return &out
+}
 
 func (s *State) id() int64 {
 	s.NextID++
@@ -288,6 +328,34 @@ func (s *State) calendar(id string) *Calendar {
 		}
 	}
 	return nil
+}
+
+// midnight is the first moment of a date in a zone. Where the clock jumps at midnight, 0:00 does not
+// exist and the day begins at 1:00.
+func midnight(year int, month time.Month, day int, zone *time.Location) time.Time {
+	t := time.Date(year, month, day, 0, 0, 0, 0, zone)
+	want := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Day()
+	for range 8 {
+		if t.Day() == want {
+			break
+		}
+		t = t.Add(30 * time.Minute)
+	}
+	return t
+}
+
+// dayStart reads a date as the first moment of that day in a zone.
+func dayStart(date string, zone *time.Location) (time.Time, error) {
+	d, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return d, err
+	}
+	return midnight(d.Year(), d.Month(), d.Day(), zone), nil
+}
+
+// nextDay is the first moment of the day n days after t's.
+func nextDay(t time.Time, n int) time.Time {
+	return midnight(t.Year(), t.Month(), t.Day()+n, t.Location())
 }
 
 func mustJSON(v any) []byte {

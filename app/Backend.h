@@ -24,6 +24,8 @@ class Backend : public QObject
     // Counts changes to the data, so a view knows when to read again.
     Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
     Q_PROPERTY(QString syncError READ syncError NOTIFY syncingChanged)
+    // Why nothing can be opened on this device: another copy of the app runs, or the disk gives an error.
+    Q_PROPERTY(QString blocked READ blocked NOTIFY statusChanged)
 public:
     using Done = std::function<void(const QJsonObject &answer)>;
 
@@ -36,8 +38,10 @@ public:
     bool syncing() const { return m_syncing; }
     int revision() const { return m_revision; }
     QString syncError() const { return m_syncError; }
+    QString blocked() const { return m_blocked; }
 
     void start();
+    Q_INVOKABLE void retry(); // after blocked
     // Runs one engine method off this thread; done gets {"ok": …} or {"error": …}.
     void run(const QString &method, const QJsonObject &params, Done done);
 
@@ -62,7 +66,11 @@ Q_SIGNALS:
     void settingChanged(const QString &key);
 
 private:
+    void open();
+    void block(const QJsonObject &answer);
     void leaveAccount();
+    void depart(bool real);
+    void finishLeaving(const QString &also);
     void arrive();
     void refresh(bool dataChanged);
     void setStatus(const QJsonObject &status, bool dataChanged);
@@ -81,6 +89,7 @@ private:
     QVariantMap m_status;
     QVariantMap m_signedOut;
     QString m_syncError;
+    QString m_blocked;
     QByteArray m_zone;
     int m_revision = 0;
     int m_account = 0;
@@ -88,4 +97,5 @@ private:
     bool m_syncing = false;
     bool m_syncAgain = false;
     bool m_keyring = false;
+    bool m_departing = false;
 };

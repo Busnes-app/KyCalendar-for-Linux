@@ -1,4 +1,5 @@
 #pragma once
+#include <QDateTime>
 #include <QObject>
 #include <QTimer>
 #include <QVariant>
@@ -14,7 +15,11 @@ public:
     explicit Reminders(Backend *backend, QObject *parent = nullptr);
     void check();
     void show(const QString &title, const QString &words);
+    // The event's own title, time and place: only for those who chose to see them, because a locked
+    // screen shows notifications too.
     static QString text(const QVariantMap &alert);
+    // What a reminder says otherwise: how soon, and nothing of what it is.
+    static QString discreet(const QVariantMap &alert, const QDateTime &now);
 
 Q_SIGNALS:
     void opened();
@@ -26,4 +31,5 @@ private:
     void clear();
     Backend *m_backend;
     QTimer m_timer;
+    bool m_open = false;
 };
