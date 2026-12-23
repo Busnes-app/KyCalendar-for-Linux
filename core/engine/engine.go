@@ -38,15 +38,26 @@ type Engine struct {
 	expired bool // the server ended the session; the offline copy stays readable
 	offline bool
 	saveErr bool
-	extra   map[string][]Event // months outside the window, kept in memory only
-	sending int64              // the queued change on the wire, 0 for none
-	seen    time.Time          // reminders are answered up to here
-	left    int                // counts accounts left behind: a late answer for one is dropped
-	stop    context.CancelFunc // ends the running sync
+	lost    bool                // the offline copy could not be read, and what waited in it is gone
+	extra   map[string]Month    // months outside the window, kept in memory only
+	own     map[version]version // what this device's own changes made of each version
+	sending int64               // the queued change on the wire, 0 for none
+	seen    time.Time           // reminders are answered up to here
+	left    int                 // counts accounts left behind: a late answer for one is dropped
+	life    context.Context     // of every request made for the signed-in session
+	stop    context.CancelFunc  // ends them
+}
+
+// Month is a range of days read outside the window.
+type Month struct {
+	Events []Event
+	Unread int
 }
 
 func New() *Engine {
-	return &Engine{now: time.Now, http: newHTTPClient(nil), signIn: passwordSignIn{}, viewer: time.UTC}
+	e := &Engine{now: time.Now, http: newHTTPClient(nil), signIn: passwordSignIn{}, viewer: time.UTC}
+	e.life, e.stop = context.WithCancel(context.Background())
+	return e
 }
 
 // Call runs one method on JSON and answers {"ok": …} or {"error": {code, message}}.
@@ -162,6 +173,7 @@ type Status struct {
 	Offline     bool           `json:"offline"`
 	MemoryOnly  bool           `json:"memory_only"`
 	SaveFailed  bool           `json:"save_failed"`
+	CopyLost    bool           `json:"copy_lost"`
 	Scheduling  bool           `json:"scheduling"`
 	Origin      string         `json:"origin"`
 	Username    string         `json:"username"`
@@ -170,6 +182,7 @@ type Status struct {
 	LastSync    string         `json:"last_sync"`
 	Pending     int            `json:"pending"`
 	Sealed      int            `json:"sealed"`
+	Unread      int            `json:"unread"`
 	Invitations int            `json:"invitations"`
 	Calendars   []CalendarView `json:"calendars"`
 	Problems    []Problem      `json:"problems"`
@@ -198,7 +211,10 @@ func (e *Engine) statusLocked() Status {
 	s.SignedIn, s.Demo, s.Expired, s.Offline = true, e.demo != nil, e.expired, e.offline
 	s.MemoryOnly, s.SaveFailed = e.demo == nil && e.store == nil, e.saveErr
 	s.Origin, s.Username, s.Email = st.Origin, st.Username, st.Email
-	s.Scheduling, s.Pending, s.Sealed = st.Scheduling, len(st.Outbox), st.Sealed
+	s.Scheduling, s.Pending, s.Sealed, s.Unread, s.CopyLost = st.Scheduling, len(st.Outbox), st.Sealed, st.Unread, e.lost
+	for _, m := range e.extra {
+		s.Unread += m.Unread
+	}
 	if !st.LastSync.IsZero() {
 		s.LastSync = st.LastSync.In(e.viewer).Format(time.RFC3339)
 	}
@@ -240,21 +256,27 @@ func (e *Engine) doSignIn(p struct {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.left != left { // signed out, or in as someone else, while this was on its way
-		go e.logOut(s)
+		go e.logOut(*s)
 		return nil, errSignedOut
 	}
 	same := e.demo == nil && e.state != nil && e.state.Origin == s.Origin && e.state.UserID == s.UserID
-	if !same {
-		if e.demo == nil && e.state != nil {
-			if e.store != nil {
-				_ = e.store.remove()
-			}
+	if !same && e.store != nil {
+		if err := e.store.remove(); err != nil {
+			go e.logOut(*s)
+			return nil, fail("store", "The offline copy of the last account could not be deleted, so nobody else was signed in.")
 		}
+	}
+	if e.session != nil && e.session.Cookie != s.Cookie && !e.expired {
+		go e.logOut(*e.session)
+	}
+	if !same {
 		e.reset()
 		e.key = newStoreKey()
 	}
 	e.session, e.expired, e.offline = s, false, false
 	if err := e.attach(p.Persist); err != nil {
+		e.reset()
+		go e.logOut(*s)
 		return nil, err
 	}
 	// A copy: signing out wipes the engine's own key while this answer may still be on its way.
@@ -283,8 +305,10 @@ func (e *Engine) attach(persist bool) error {
 		}
 		e.store = st
 		if e.state == nil {
-			// An unreadable copy (another key, or damage) is replaced by a fresh sync.
-			e.state, _ = st.load()
+			// A copy that cannot be read (another key, or damage) is replaced by a fresh sync, and
+			// the status says so: changes that waited in it are gone.
+			e.state, err = st.load()
+			e.lost = err != nil
 		}
 	}
 	if e.state == nil {
@@ -303,46 +327,52 @@ func (e *Engine) resume(p struct {
 	if s == nil || s.Cookie == "" || s.UserID == "" || len(p.Secret.StoreKey) != storeKeySize {
 		return nil, fail("signed_out", "Sign in to continue.")
 	}
-	if _, err := normalizeOrigin(s.Origin); err != nil {
+	// What was checked is what is used: an address in another spelling is not this app's own.
+	if origin, err := normalizeOrigin(s.Origin); err != nil || origin != s.Origin {
 		return nil, fail("signed_out", "Sign in to continue.")
 	}
+	defer e.quiet()()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reset()
 	e.session, e.key = s, slices.Clone(p.Secret.StoreKey)
 	if err := e.attach(true); err != nil {
+		e.reset()
 		return nil, err
 	}
 	return e.statusLocked(), nil
 }
 
-// reset forgets everything in memory. The caller holds mu.
+// reset forgets everything in memory, and closes the connections made for it. The caller holds mu.
 func (e *Engine) reset() {
 	clear(e.key)
 	e.left++
-	e.state, e.session, e.store, e.key, e.demo, e.extra = nil, nil, nil, nil, nil, nil
-	e.expired, e.offline, e.saveErr = false, false, false
+	e.state, e.session, e.store, e.key, e.demo, e.extra, e.own = nil, nil, nil, nil, nil, nil, nil
+	e.expired, e.offline, e.saveErr, e.lost = false, false, false, false
+	e.http.CloseIdleConnections()
 }
 
-// quiet ends a running sync and keeps the next one from starting until the returned function is
-// called: a sync writes to the account it started with.
+// quiet ends every request on its way for the session, waits for a running sync to stop, and keeps
+// the next one from starting until the returned function is called: a sync writes to the account it
+// started with.
 func (e *Engine) quiet() (release func()) {
-	e.mu.Lock()
-	stop := e.stop
-	e.mu.Unlock()
-	if stop != nil {
-		stop()
+	for {
+		e.mu.Lock()
+		e.stop()
+		e.life, e.stop = context.WithCancel(context.Background())
+		e.mu.Unlock()
+		if e.syncing.TryLock() {
+			return e.syncing.Unlock
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	e.syncing.Lock()
-	return e.syncing.Unlock
 }
 
 // logOut ends a session on the server, and reports whether it is over there.
-func (e *Engine) logOut(s *Session) bool {
+func (e *Engine) logOut(s Session) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	own := *s
-	_, err := (&client{http: e.http, origin: s.Origin, session: &own}).do(ctx, http.MethodPost, "/api/auth/logout", nil, "", nil, nil)
+	_, err := (&client{http: e.http, origin: s.Origin, session: &s}).do(ctx, http.MethodPost, "/api/auth/logout", nil, "", nil, nil)
 	return err == nil || statusOf(err) == http.StatusUnauthorized
 }
 
@@ -350,14 +380,18 @@ func (e *Engine) logOut(s *Session) bool {
 func (e *Engine) signOut(none) (any, error) {
 	defer e.quiet()() // a running sync must not write the store back
 	e.mu.Lock()
-	s := e.session
+	var s Session
+	if e.session != nil {
+		s = *e.session
+	}
 	e.mu.Unlock()
-	ended := s == nil || e.logOut(s)
+	ended := s.Cookie == "" || e.logOut(s)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.store != nil {
 		if err := e.store.remove(); err != nil {
-			return nil, fail("store", "The offline copy could not be deleted.")
+			e.expired = e.expired || ended
+			return nil, fail("store", "The copy on this device could not be deleted, so you are still signed in here.")
 		}
 	}
 	e.reset()
@@ -369,10 +403,11 @@ func (e *Engine) keepInMemory(none) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.store != nil {
-		if err := e.store.remove(); err != nil {
-			return nil, fail("store", "The offline copy could not be deleted.")
+		err := e.store.remove()
+		e.store, e.saveErr = nil, false // also when that failed: nothing more is written
+		if err != nil {
+			return nil, fail("store", "This device has no working keyring, and an encrypted copy without its key could not be deleted.")
 		}
-		e.store, e.saveErr = nil, false
 	}
 	return e.statusLocked(), nil
 }
@@ -397,10 +432,10 @@ func (e *Engine) between(from, to time.Time) []Event {
 		seen[key(&events[i])] = true
 	}
 	for _, month := range e.extra {
-		for i := range month {
-			if k := key(&month[i]); !seen[k] {
+		for i := range month.Events {
+			if k := key(&month.Events[i]); !seen[k] {
 				seen[k] = true
-				events = append(events, month[i])
+				events = append(events, month.Events[i])
 			}
 		}
 	}
@@ -495,9 +530,9 @@ func (e *Engine) find(calendar, uid, rid string) *Event {
 		}
 	}
 	for _, month := range e.extra {
-		for i := range month {
-			if month[i].UID == uid && month[i].CalendarID == calendar {
-				add(month[i].span(e.viewer))
+		for i := range month.Events {
+			if ev := &month.Events[i]; ev.UID == uid && ev.CalendarID == calendar {
+				add(ev.span(e.viewer))
 			}
 		}
 	}
@@ -535,6 +570,8 @@ type eventRef struct {
 	UID      string `json:"uid"`
 	RID      string `json:"rid"`
 	Scope    string `json:"scope"`
+	// ETag is the version the page showed when the person chose to change it.
+	ETag string `json:"etag"`
 }
 
 var errGone = fail("not_found", "This event is no longer there.")
@@ -544,7 +581,7 @@ func (e *Engine) writableEvent(r eventRef) (*Event, error) {
 	if e.state == nil {
 		return nil, errSignedOut
 	}
-	ev := e.find(r.Calendar, r.UID, r.RID)
+	ev := e.find(r.Calendar, e.name(r.Calendar, r.UID), r.RID)
 	if ev == nil || r.Scope == "this" && ev.RecurrenceID != r.RID {
 		return nil, errGone
 	}
@@ -554,7 +591,18 @@ func (e *Engine) writableEvent(r eventRef) (*Event, error) {
 	return ev, nil
 }
 
-// editForm is the fields the editor starts from.
+// guests is everyone invited but the person.
+func (e *Engine) guests(ev *Event) []string {
+	out := []string{}
+	for _, a := range ev.Attendees {
+		if !strings.EqualFold(a.Email, e.state.Email) {
+			out = append(out, a.Email)
+		}
+	}
+	return out
+}
+
+// editForm is what the editor starts from, and gives back to saveEvent.
 func (e *Engine) editForm(r eventRef) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -562,13 +610,14 @@ func (e *Engine) editForm(r eventRef) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ev.fields(r.Scope, e.viewer), nil
+	return Form{Fields: ev.fields(r.Scope, e.viewer), ETag: ev.ETag, Guests: e.guests(ev)}, nil
 }
 
 func (e *Engine) saveEvent(p struct {
 	eventRef
 	Fields    Fields    `json:"fields"`
 	Attendees *[]string `json:"attendees"`
+	Base      *Form     `json:"base"` // what event.edit gave; required for a change
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -605,7 +654,14 @@ func (e *Engine) saveEvent(p struct {
 	if err != nil {
 		return nil, err
 	}
-	base := ev.fields(p.Scope, e.viewer)
+	if p.Base == nil {
+		return nil, fail("bad_request", "The request was not understood.")
+	}
+	base, etag := p.Base.Fields, e.started(p.Calendar, p.UID, p.Base.ETag)
+	p.UID = ev.UID
+	if p.Attendees != nil && sameGuests(*p.Attendees, p.Base.Guests) {
+		p.Attendees = nil // an absent list stays as it is on the server
+	}
 	if p.Scope == "this" {
 		p.Fields.Repeat = base.Repeat
 		p.Attendees = nil // the guest list belongs to the whole series
@@ -624,8 +680,8 @@ func (e *Engine) saveEvent(p struct {
 	if e.demo != nil {
 		return map[string]string{"uid": p.UID}, e.demo.update(p.eventRef, p.Fields, p.Attendees, e.now())
 	}
-	e.queue(Op{Kind: "event.update", Calendar: p.Calendar, UID: p.UID, ETag: ev.ETag, Scope: p.Scope, RID: p.RID,
-		Fields: &p.Fields, Base: &base, Attendees: p.Attendees, Title: p.Fields.Title})
+	e.queue(Op{Kind: "event.update", Calendar: p.Calendar, UID: p.UID, ETag: etag, Scope: p.Scope, RID: p.RID,
+		Fields: &p.Fields, Base: &base, Attendees: p.Attendees, Guests: p.Base.Guests, Title: p.Fields.Title})
 	return map[string]string{"uid": p.UID}, nil
 }
 
@@ -680,6 +736,10 @@ func (e *Engine) deleteEvent(r eventRef) (any, error) {
 	if e.demo != nil {
 		return none{}, e.demo.delete(r, e.now())
 	}
+	if err := e.stale(r.Calendar, r.UID, r.ETag, ev.ETag); err != nil {
+		return nil, err
+	}
+	r.UID = ev.UID
 	if r.Scope == "all" && e.dropUnsent(r.UID) {
 		return none{}, nil
 	}
@@ -697,7 +757,7 @@ func (e *Engine) rsvp(p struct {
 		return nil, fail("bad_request", "Answer yes, maybe or no.")
 	}
 	if p.Scope != "this" {
-		p.RID = ""
+		p.Scope, p.RID = "all", ""
 	}
 	ev, err := e.writableEvent(p.eventRef)
 	if err != nil {
@@ -709,7 +769,11 @@ func (e *Engine) rsvp(p struct {
 	if e.demo != nil {
 		return none{}, e.demo.answer(p.eventRef, e.state.Email, p.Answer)
 	}
-	e.queue(Op{Kind: "event.rsvp", Calendar: p.Calendar, UID: p.UID, ETag: ev.ETag, RID: p.RID, Partstat: p.Answer, Title: ev.Title})
+	if err := e.stale(p.Calendar, p.UID, p.ETag, ev.ETag); err != nil {
+		return nil, err
+	}
+	asked := ev.fields(p.Scope, e.viewer) // the times this answers
+	e.queue(Op{Kind: "event.rsvp", Calendar: p.Calendar, UID: ev.UID, ETag: ev.ETag, Scope: p.Scope, RID: p.RID, Base: &asked, Partstat: p.Answer, Title: ev.Title})
 	return none{}, nil
 }
 

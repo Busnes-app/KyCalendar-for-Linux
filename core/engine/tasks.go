@@ -12,6 +12,7 @@ import (
 type taskRef struct {
 	Calendar string `json:"calendar"`
 	UID      string `json:"uid"`
+	ETag     string `json:"etag"` // the version the page showed
 }
 
 // TaskView is a task with its list's name and what a row shows.
@@ -122,6 +123,7 @@ func nest(list []TaskView) []TaskView {
 func (e *Engine) saveTask(p struct {
 	taskRef
 	Fields TaskFields `json:"fields"`
+	Base   *Task      `json:"base"` // the task as the person saw it; required for a change
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -150,6 +152,10 @@ func (e *Engine) saveTask(p struct {
 		return nil, fail("invalid", "Check the task's title, dates and repeat.")
 	}
 	split.Close()
+	if p.Fields.Parent != nil {
+		parent := e.name(p.Calendar, *p.Fields.Parent)
+		p.Fields.Parent = &parent
+	}
 	if p.UID == "" {
 		c := e.state.calendar(p.Calendar)
 		if c == nil || !c.writable() || !c.holds("VTODO") {
@@ -170,7 +176,10 @@ func (e *Engine) saveTask(p struct {
 	if err != nil {
 		return nil, err
 	}
-	op := Op{Kind: "task.update", Calendar: p.Calendar, UID: p.UID, ETag: t.ETag, Task: &p.Fields, Title: t.Title}
+	if p.Base == nil {
+		return nil, fail("bad_request", "The request was not understood.")
+	}
+	op := Op{Kind: "task.update", Calendar: p.Calendar, UID: t.UID, ETag: e.started(p.Calendar, p.UID, p.Base.ETag), Task: &p.Fields, TaskBase: p.Base, Title: t.Title}
 	if e.demo != nil {
 		e.demo.tasks = overlayTasks(e.demo.tasks, []Op{op})
 		e.demo.settle()
@@ -182,6 +191,7 @@ func (e *Engine) saveTask(p struct {
 
 func (e *Engine) writableTask(r taskRef) (*Task, error) {
 	list := e.currentTasks()
+	r.UID = e.name(r.Calendar, r.UID)
 	i := slices.IndexFunc(list, func(t Task) bool { return t.CalendarID == r.Calendar && t.UID == r.UID })
 	if i < 0 {
 		return nil, fail("not_found", "This task is no longer there.")
@@ -202,6 +212,10 @@ func (e *Engine) deleteTask(r taskRef) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := e.stale(r.Calendar, r.UID, r.ETag, t.ETag); err != nil {
+		return nil, err
+	}
+	r.UID = t.UID
 	op := Op{Kind: "task.delete", Calendar: r.Calendar, UID: r.UID, ETag: t.ETag, Title: t.Title}
 	if e.demo != nil {
 		e.demo.tasks = overlayTasks(e.demo.tasks, []Op{op})
