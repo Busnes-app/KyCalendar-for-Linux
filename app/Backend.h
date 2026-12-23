@@ -67,6 +67,7 @@ private:
     void refresh(bool dataChanged);
     void setStatus(const QJsonObject &status, bool dataChanged);
     void answer(const QJSValue &done, const QJsonObject &result);
+    void complain(const QJsonObject &answer);
     void checkZone();
     static QByteArray invoke(const QByteArray &method, const QByteArray &params);
 
