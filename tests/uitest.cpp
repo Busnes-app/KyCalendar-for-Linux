@@ -1,0 +1,804 @@
+// Drives the real app over the demo: every page at every shape, by clicks, and checks that
+// nothing is cut off and every control is big enough for a finger. With SHOTS=<dir> it also
+// writes the screenshots.
+#include "Backend.h"
+#include "Background.h"
+#include "SecretStore.h"
+#include "Shell.h"
+#include "Theme.h"
+#include "testserver.h"
+
+#include <KLocalizedString>
+#include <QGuiApplication>
+#include <QImage>
+#include <QJSValue>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QFontMetricsF>
+#include <QQuickItem>
+#include <QRegularExpression>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimeZone>
+
+class NoKeyring : public SecretStore
+{
+public:
+    void read(ReadDone done) override { done(Result::Unavailable, {}); }
+    void write(const QByteArray &, Done done) override { done(Result::Unavailable); }
+    void remove(Done done) override { done(Result::Ok); }
+};
+
+static QStringList g_warnings;
+static void collect(QtMsgType type, const QMessageLogContext &, const QString &text)
+{
+    if (type >= QtWarningMsg && type != QtInfoMsg)
+        g_warnings << text;
+    fprintf(stderr, "%s\n", qPrintable(text));
+}
+
+class UiTest : public QObject
+{
+    Q_OBJECT
+    QTemporaryDir m_dir;
+    std::unique_ptr<QSettings> m_settings;
+    std::unique_ptr<NoKeyring> m_secrets;
+    std::unique_ptr<Theme> m_theme;
+    std::unique_ptr<Background> m_background;
+    std::unique_ptr<Backend> m_backend;
+    std::unique_ptr<QQmlApplicationEngine> m_engine;
+    QQuickWindow *m_window = nullptr;
+
+    static bool shown(const QQuickItem *i)
+    {
+        return i->isVisible() && i->opacity() > 0 && i->width() > 0 && i->height() > 0;
+    }
+    static void walk(QQuickItem *i, const std::function<void(QQuickItem *)> &f)
+    {
+        f(i);
+        const auto children = i->childItems();
+        for (auto *c : children)
+            if (c->isVisible())
+                walk(c, f);
+    }
+    QQuickItem *find(const QString &name)
+    {
+        QQuickItem *hit = nullptr;
+        walk(m_window->contentItem(), [&](QQuickItem *i) {
+            // The last one is on top; of a series' rows the first is meant.
+            if (i->objectName() == name && shown(i) && !(hit && name.startsWith(QLatin1String("row-"))))
+                hit = i;
+        });
+        return hit;
+    }
+    // Brings an item into its list or page and clicks it, as a finger would.
+    void click(const QString &name)
+    {
+        QTRY_VERIFY2(find(name), qPrintable(QStringLiteral("no visible ") + name));
+        QTest::qWait(30);
+        auto *item = find(name);
+        for (auto *p = item->parentItem(); p; p = p->parentItem()) {
+            if (!p->inherits("QQuickFlickable"))
+                continue;
+            const auto y = item->mapToItem(p, QPointF(0, 0)).y();
+            if (y < 0 || y + item->height() > p->height()) {
+                const auto top = -p->property("topMargin").toReal() + p->property("originY").toReal();
+                const auto max = p->property("originY").toReal() + p->property("contentHeight").toReal() + p->property("bottomMargin").toReal() - p->height();
+                p->setProperty("contentY", std::max(top, std::min(max, p->property("contentY").toReal() + y - p->height() / 2 + item->height() / 2)));
+            }
+        }
+        QTest::qWait(30);
+        item = find(name);
+        QVERIFY(item);
+        QVERIFY2(item->isEnabled(), qPrintable(name + QStringLiteral(" is disabled")));
+        const auto at = item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        QVERIFY2(QRect(QPoint(), m_window->size()).contains(at), qPrintable(name + QStringLiteral(" is off the screen")));
+        QTest::mouseClick(m_window, Qt::LeftButton, {}, at);
+        settle();
+    }
+    void type(const QString &field, const QString &text)
+    {
+        auto *f = find(field);
+        QVERIFY2(f, qPrintable(field));
+        QVERIFY(f->property("input").value<QQuickItem *>());
+        f->setProperty("text", text);
+    }
+    void settle() { QTest::qWait(120); }
+    void size(int w, int h)
+    {
+        m_window->resize(w, h);
+        QTRY_COMPARE(m_window->contentItem()->size().toSize(), QSize(w, h));
+        settle();
+    }
+
+    // Nothing may reach past the window sideways, and what can be tapped must be 44 px both ways
+    // on a phone. Items inside a clipping scroller are measured sideways only.
+    void audit(const QString &where)
+    {
+        const bool phone = m_window->width() < 860 || m_window->height() < 480;
+        QStringList bad;
+        walk(m_window->contentItem(), [&](QQuickItem *i) {
+            if (!shown(i))
+                return;
+            const auto r = i->mapRectToScene(QRectF(0, 0, i->width(), i->height()));
+            const auto name = QString::fromLatin1(i->metaObject()->className()) + QLatin1Char(' ') + i->objectName() + QLatin1Char(' ') + i->property("text").toString().left(40);
+            const bool button = i->inherits("QQuickAbstractButton");
+            const bool text = i->inherits("QQuickText") && !i->property("text").toString().isEmpty();
+            if ((button || text || i->inherits("QQuickTextField")) && (r.left() < -1 || r.right() > m_window->width() + 1))
+                bad << QStringLiteral("%1 reaches %2..%3").arg(name).arg(r.left()).arg(r.right());
+            if (phone && button && i->isEnabled() && (r.width() < 43.5 || r.height() < 41.5)) {
+                bad << QStringLiteral("%1 is %2x%3").arg(name).arg(r.width()).arg(r.height());
+            }
+            if (text)
+                for (auto *p = i->parentItem(); p; p = p->parentItem())
+                    if (p->inherits("QQuickAbstractButton")) {
+                        const auto box = p->mapRectToScene(QRectF(0, 0, p->width(), p->height()));
+                        if (r.top() + (i->height() - i->implicitHeight()) / 2 < box.top() - 1 || r.bottom() - (i->height() - i->implicitHeight()) / 2 > box.bottom() + 1)
+                            bad << QStringLiteral("%1 is taller than its button").arg(name);
+                        break;
+                    }
+            if (text && breaksAWord(i))
+                bad << QStringLiteral("broken inside a word: %1").arg(i->property("text").toString());
+            if (text && i->property("truncated").toBool() && !allowedToElide(i))
+                bad << QStringLiteral("cut off: %1").arg(i->property("text").toString());
+        });
+        QVERIFY2(bad.isEmpty(), qPrintable(where + QStringLiteral(":\n  ") + bad.join(QStringLiteral("\n  "))));
+    }
+    // Only an address may break anywhere; a title or label breaks between words.
+    static bool breaksAWord(QQuickItem *i)
+    {
+        enum { NoWrap = 0, WrapAnywhere = 3 };
+        const int mode = i->property("wrapMode").toInt();
+        if (mode == NoWrap || mode == WrapAnywhere)
+            return false;
+        const QFontMetricsF metrics(i->property("font").value<QFont>());
+        const auto words = i->property("text").toString().split(QRegularExpression(QStringLiteral("\\s+")));
+        return std::any_of(words.begin(), words.end(), [&](const QString &w) { return metrics.horizontalAdvance(w) > i->width() + 1; });
+    }
+    // Events' own words may be cut in a grid; the app's words may not.
+    static bool allowedToElide(QQuickItem *i)
+    {
+        for (auto *p = i; p; p = p->parentItem())
+            if (p->objectName().startsWith(QLatin1String("event-")) || p->objectName().startsWith(QLatin1String("row-")))
+                return true;
+        return false;
+    }
+    void shot(const QString &name)
+    {
+        settle();
+        audit(name);
+        const auto dir = qEnvironmentVariable("SHOTS");
+        if (!dir.isEmpty())
+            QVERIFY(m_window->grabWindow().save(dir + QStringLiteral("/calendar-") + name + QStringLiteral(".png")));
+    }
+    QVariant status(const char *key) { return m_backend->status()[QString::fromLatin1(key)]; }
+    QJsonValue ask(const QString &method, const QJsonObject &params = {})
+    {
+        QJsonValue out;
+        bool done = false;
+        m_backend->run(method, params, [&](const QJsonObject &a) { out = a[QLatin1String("ok")]; done = true; });
+        if (!QTest::qWaitFor([&] { return done; }))
+            qWarning("no answer");
+        return out;
+    }
+    void demo()
+    {
+        if (status("signed_in").toBool()) {
+            m_backend->signOut();
+            QTRY_VERIFY(!status("signed_in").toBool());
+            settle();
+        }
+        click(QStringLiteral("try-demo"));
+        QTRY_VERIFY(status("demo").toBool());
+        settle();
+    }
+    void swipe(const QPoint &from, const QPoint &to)
+    {
+        static auto *finger = QTest::createTouchDevice();
+        QTest::touchEvent(m_window, finger).press(0, from);
+        for (int i = 1; i <= 8; ++i) {
+            QTest::qWait(15);
+            QTest::touchEvent(m_window, finger).move(0, from + (to - from) * i / 8);
+        }
+        QTest::touchEvent(m_window, finger).release(0, to);
+        settle();
+    }
+    void closeSheet() { click(QStringLiteral("sheet-close")); }
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        qInstallMessageHandler(collect);
+        Shell::prepare();
+        m_settings = std::make_unique<QSettings>(m_dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+        m_secrets = std::make_unique<NoKeyring>();
+        m_theme = std::make_unique<Theme>(m_settings.get());
+        m_background = std::make_unique<Background>(m_settings.get());
+        m_backend = std::make_unique<Backend>(m_dir.filePath(QStringLiteral("data")), m_secrets.get(), m_settings.get());
+        m_engine = std::make_unique<QQmlApplicationEngine>();
+        Shell::load(*m_engine, m_backend.get(), m_theme.get(), m_background.get());
+        m_window = Shell::window(*m_engine);
+        QVERIFY(m_window);
+        m_window->show();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        m_backend->start();
+        QTRY_VERIFY(m_backend->ready());
+        m_theme->setMode(QStringLiteral("light"));
+    }
+
+    void signIn()
+    {
+        for (const auto &[w, h, n] : {std::tuple{360, 720, "phone"}, {1280, 800, "desktop"}, {720, 360, "landscape"}}) {
+            size(w, h);
+            for (const auto *mode : {"light", "dark"}) {
+                m_theme->setMode(QString::fromLatin1(mode));
+                shot(QStringLiteral("signin-%1-%2").arg(QLatin1String(n), QLatin1String(mode)));
+            }
+        }
+        m_theme->setMode(QStringLiteral("light"));
+        QVERIFY(find(QStringLiteral("operator-line")));
+        if (KY_BRAND_KROTRI) {
+            // Krotri Account first; a self-hosted server is the second choice.
+            QVERIFY(!find(QStringLiteral("server")));
+            QVERIFY(find(QStringLiteral("hosted-signin")));
+            QVERIFY(!find(QStringLiteral("hosted-signin"))->isEnabled());
+            QVERIFY(find(QStringLiteral("legal-eula")) && find(QStringLiteral("legal-privacy")));
+            QVERIFY(find(QStringLiteral("own-server"))->mapToScene({}).y() > find(QStringLiteral("hosted-signin"))->mapToScene({}).y());
+            click(QStringLiteral("own-server"));
+            for (const auto &[w, h, n] : {std::tuple{1280, 800, "desktop"}, {720, 360, "landscape"}, {360, 720, "phone"}}) {
+                size(w, h);
+                for (const auto *mode : {"dark", "light"}) {
+                    m_theme->setMode(QString::fromLatin1(mode));
+                    shot(QStringLiteral("ownserver-%1-%2").arg(QLatin1String(n), QLatin1String(mode)));
+                }
+            }
+            // At a Krotri address there is no password field to type into, however it is spelled.
+            type(QStringLiteral("server"), QStringLiteral("cal.example.com"));
+            type(QStringLiteral("password"), QStringLiteral("typed too early"));
+            for (const auto *address : {"calendar.krotri.app", "HTTPS://Krotri.App.:443/login", "krotri\u3002app"}) {
+                type(QStringLiteral("server"), QString::fromUtf8(address));
+                QTRY_VERIFY(!find(QStringLiteral("password")));
+                QVERIFY(!find(QStringLiteral("signin")) && !find(QStringLiteral("username")));
+                QTRY_VERIFY(find(QStringLiteral("signin-error"))); // it has no size until the page is laid out
+                QVERIFY(find(QStringLiteral("signin-error"))->property("text").toString().contains(QStringLiteral("Krotri Account")));
+                if (address[0] == 'c')
+                    shot(QStringLiteral("krotri-address-phone-light"));
+                type(QStringLiteral("server"), QStringLiteral("krotri.app.example.com"));
+                QTRY_VERIFY(find(QStringLiteral("password")));
+                QCOMPARE(find(QStringLiteral("password"))->property("text").toString(), QString());
+                QTRY_VERIFY(!find(QStringLiteral("signin-error")));
+            }
+            click(QStringLiteral("signin-back"));
+            QVERIFY(find(QStringLiteral("hosted-signin")) && !find(QStringLiteral("server")));
+        } else {
+            QVERIFY(find(QStringLiteral("server")));
+            QVERIFY(!find(QStringLiteral("hosted-signin")));
+        }
+    }
+
+    void pages_data()
+    {
+        QTest::addColumn<int>("w");
+        QTest::addColumn<int>("h");
+        QTest::addColumn<QString>("shape");
+        QTest::newRow("phone") << 360 << 720 << QStringLiteral("phone");
+        QTest::newRow("landscape") << 720 << 360 << QStringLiteral("landscape");
+        QTest::newRow("desktop") << 1280 << 800 << QStringLiteral("desktop");
+    }
+    void pages()
+    {
+        QFETCH(int, w);
+        QFETCH(int, h);
+        QFETCH(QString, shape);
+        size(w, h);
+        demo();
+        for (const auto *mode : {"light", "dark"}) {
+            m_theme->setMode(QString::fromLatin1(mode));
+            const auto name = [&](const char *page) { return QStringLiteral("%1-%2-%3").arg(QLatin1String(page), shape, QLatin1String(mode)); };
+            click(QStringLiteral("nav-calendar"));
+            for (const auto *view : {"month", "week", "workweek", "day", "agenda"}) {
+                if (find(QStringLiteral("views"))) {
+                    click(QStringLiteral("segment-") + QLatin1String(view));
+                } else {
+                    click(QStringLiteral("view-menu"));
+                    if (!find(QStringLiteral("option-") + QLatin1String(view))) { // five days do not fit an upright phone
+                        QCOMPARE(QLatin1String(view), QLatin1String("workweek"));
+                        QCOMPARE(shape, QStringLiteral("phone"));
+                        QTest::keyClick(m_window, Qt::Key_Escape);
+                        settle();
+                        continue;
+                    }
+                    click(QStringLiteral("option-") + QLatin1String(view));
+                }
+                if (auto *hours = find(QStringLiteral("time-flick"))) // the working day, whenever this runs
+                    hours->setProperty("contentY", hours->property("contentHeight").toReal() * 9.4 / 25);
+                shot(name(view));
+            }
+            QVERIFY(find(QStringLiteral("row-Team sync"))); // the agenda starts today
+            for (const auto *page : {"tasks", "invitations", "settings"}) {
+                click(QStringLiteral("nav-") + QLatin1String(page));
+                shot(name(page));
+            }
+            auto *settings = find(QStringLiteral("settings"));
+            QVERIFY(settings);
+            settings->setProperty("contentY", settings->property("contentHeight").toReal() - settings->height());
+            shot(name("settings-end"));
+            QVERIFY(find(QStringLiteral("operator-line")));
+            QVERIFY(find(QStringLiteral("demo-banner")));
+
+            click(QStringLiteral("nav-calendar"));
+            click(QStringLiteral("row-Team sync"));
+            shot(name("event"));
+            closeSheet();
+            click(find(QStringLiteral("fab")) ? QStringLiteral("fab") : QStringLiteral("new-event"));
+            shot(name("editor"));
+            closeSheet();
+            click(QStringLiteral("nav-tasks"));
+            click(QStringLiteral("task-Plan the summer trip"));
+            shot(name("task"));
+            closeSheet();
+        }
+        m_theme->setMode(QStringLiteral("light"));
+    }
+
+    void eventLifeOnAPhone()
+    {
+        size(360, 720);
+        demo();
+        m_backend->setSetting(QStringLiteral("calendar/view"), QStringLiteral("week"));
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("view-menu"));
+        click(QStringLiteral("option-week"));
+        // A tap on a free half hour starts an event there.
+        const auto today = QDate::currentDate();
+        auto *slots_ = find(QStringLiteral("slots-") + today.toString(Qt::ISODate));
+        QVERIFY(slots_);
+        auto *flick = find(QStringLiteral("time-flick"));
+        flick->setProperty("contentY", 14 * 88);
+        settle();
+        QTest::mouseClick(m_window, Qt::LeftButton, {}, slots_->mapToScene(QPointF(slots_->width() / 2, 15.6 * 88)).toPoint());
+        settle();
+        QVERIFY(find(QStringLiteral("event-name")));
+        type(QStringLiteral("event-name"), QStringLiteral("Tapped"));
+        click(QStringLiteral("event-repeat-button"));
+        click(QStringLiteral("option-weekly"));
+        QVERIFY(find(QStringLiteral("weekday-MO")));
+        shot(QStringLiteral("editor-weekly-phone-light"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        const auto listed = [&](const QDate &d) {
+            QStringList out;
+            const auto view = ask(QStringLiteral("view"), {{QStringLiteral("from"), d.toString(Qt::ISODate)}, {QStringLiteral("days"), 1}, {QStringLiteral("min_minutes"), 30}}).toObject();
+            const auto timed = view[QLatin1String("days")].toArray()[0].toObject()[QLatin1String("timed")].toArray();
+            for (const auto &e : timed)
+                out << e.toObject()[QLatin1String("title")].toString() + QLatin1Char('@') + QString::number(e.toObject()[QLatin1String("start_min")].toInt());
+            return out;
+        };
+        QTRY_VERIFY(listed(today).contains(QStringLiteral("Tapped@930")));
+        QVERIFY(listed(today.addDays(7)).contains(QStringLiteral("Tapped@930")));
+
+        // Change only this one, then delete the whole series.
+        click(QStringLiteral("view-menu"));
+        click(QStringLiteral("option-agenda"));
+        click(QStringLiteral("row-Tapped"));
+        click(QStringLiteral("event-edit"));
+        click(QStringLiteral("option-this"));
+        type(QStringLiteral("event-name"), QStringLiteral("Only today"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY2(!find(QStringLiteral("event-name")), qPrintable(find(QStringLiteral("event-editor")) ? QString() : QStringLiteral("the editor stayed open")));
+        QTRY_VERIFY(listed(today).contains(QStringLiteral("Only today@930")));
+        QVERIFY(listed(today.addDays(7)).contains(QStringLiteral("Tapped@930")));
+        click(QStringLiteral("row-Only today"));
+        click(QStringLiteral("event-delete"));
+        shot(QStringLiteral("delete-phone-light"));
+        click(QStringLiteral("confirm-second"));
+        QTRY_VERIFY(!listed(today).contains(QStringLiteral("Only today@930")));
+        QVERIFY(!listed(today.addDays(7)).contains(QStringLiteral("Tapped@930")));
+    }
+
+    void unsavedWorkIsNotLostByAccident()
+    {
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("Half written"));
+        QTest::keyClick(m_window, Qt::Key_Escape);
+        settle();
+        click(QStringLiteral("confirm-cancel"));
+        QVERIFY(find(QStringLiteral("event-name")));
+        closeSheet();
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+    }
+
+    void focusedFieldStaysAboveTheKeyboard()
+    {
+        click(QStringLiteral("fab"));
+        auto *notes = find(QStringLiteral("event-notes"));
+        QVERIFY(notes);
+        auto *input = notes->property("input").value<QQuickItem *>();
+        input->forceActiveFocus();
+        size(360, 400); // what a phone shell leaves when its keyboard is up
+        const auto r = input->mapRectToScene(QRectF(0, 0, input->width(), 44));
+        QVERIFY2(r.top() >= 56 && r.bottom() <= 400, qPrintable(QStringLiteral("%1..%2").arg(r.top()).arg(r.bottom())));
+        shot(QStringLiteral("keyboard-phone-light"));
+        size(360, 720);
+        closeSheet();
+    }
+
+    void timeAndDatePickers()
+    {
+        click(QStringLiteral("fab"));
+        click(QStringLiteral("starts-time"));
+        QTRY_VERIFY(find(QStringLiteral("hours")));
+        shot(QStringLiteral("time-phone-light"));
+        QCOMPARE(find(QStringLiteral("hours"))->property("currentIndex").toInt(), find(QStringLiteral("starts-time"))->property("date").toDateTime().time().hour());
+        find(QStringLiteral("hours"))->setProperty("currentIndex", 8);
+        find(QStringLiteral("minutes"))->setProperty("currentIndex", 45);
+        QTest::qWait(400);
+        click(QStringLiteral("time-ok"));
+        QCOMPARE(find(QStringLiteral("starts"))->property("date").toDateTime().time(), QTime(8, 45));
+        // The end moves along.
+        QCOMPARE(find(QStringLiteral("ends"))->property("date").toDateTime().time(), QTime(9, 45));
+        click(QStringLiteral("starts-date"));
+        shot(QStringLiteral("date-phone-light"));
+        const auto day = QDate::currentDate().addDays(1);
+        click(QStringLiteral("mini-") + day.toString(Qt::ISODate));
+        QCOMPARE(find(QStringLiteral("starts"))->property("date").toDateTime().date(), day);
+        closeSheet();
+        click(QStringLiteral("confirm-action"));
+    }
+
+    void tasksAndInvitations()
+    {
+        click(QStringLiteral("nav-tasks"));
+        click(QStringLiteral("tick-Send the planning notes"));
+        QTRY_VERIFY(!find(QStringLiteral("task-Send the planning notes")));
+        click(QStringLiteral("show-done"));
+        QTRY_VERIFY(find(QStringLiteral("task-Send the planning notes")));
+        click(QStringLiteral("new-task"));
+        type(QStringLiteral("task-name"), QStringLiteral("Buy stamps"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(find(QStringLiteral("task-Buy stamps")));
+        click(QStringLiteral("task-Buy stamps"));
+        click(QStringLiteral("task-delete"));
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(!find(QStringLiteral("task-Buy stamps")));
+
+        QCOMPARE(status("invitations").toInt(), 1);
+        click(QStringLiteral("nav-invitations"));
+        click(QStringLiteral("segment-ACCEPTED"));
+        QTRY_COMPARE(status("invitations").toInt(), 0);
+    }
+
+    void themesFollowTheBrand()
+    {
+        QStringList names;
+        const auto pairs = m_theme->pairs();
+        for (const auto &p : pairs)
+            names << p.toMap()[QStringLiteral("name")].toString();
+        QCOMPARE(names.contains(QStringLiteral("Heather")), bool(KY_BRAND_KROTRI));
+        QCOMPARE(names.contains(QStringLiteral("Busnes")), !KY_BRAND_KROTRI);
+        m_theme->setPair(QStringLiteral("ocean-pair")); // retired
+        QCOMPARE(m_theme->pair(), QStringLiteral(KY_BRAND_DEFAULT_THEME));
+        if (KY_BRAND_KROTRI) {
+            m_theme->setMode(QStringLiteral("light"));
+            QCOMPARE(m_theme->accent(), QColor(QStringLiteral("#5b4482")));
+        }
+        click(QStringLiteral("nav-settings"));
+        click(QStringLiteral("pair-button"));
+        click(QStringLiteral("option-forest-pair"));
+        QCOMPARE(m_theme->pair(), QStringLiteral("forest-pair"));
+        m_theme->setPair(QStringLiteral(KY_BRAND_DEFAULT_THEME));
+    }
+
+    void calendars()
+    {
+        click(QStringLiteral("nav-settings"));
+        click(QStringLiteral("edit-Work"));
+        QVERIFY(!find(QStringLiteral("calendar-import"))); // the demo has nothing to import into
+        shot(QStringLiteral("calendar-phone-light"));
+        type(QStringLiteral("calendar-name"), QStringLiteral("Office"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(find(QStringLiteral("edit-Office")));
+        click(QStringLiteral("add-calendar"));
+        shot(QStringLiteral("add-phone-light"));
+        QVERIFY(!find(QStringLiteral("option-link"))); // needs a server
+        click(QStringLiteral("option-tasks"));
+        type(QStringLiteral("calendar-name"), QStringLiteral("Shopping"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(find(QStringLiteral("edit-Shopping")));
+        click(QStringLiteral("edit-Shopping"));
+        click(QStringLiteral("calendar-delete"));
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(!find(QStringLiteral("edit-Shopping")));
+    }
+
+    // One, two, three and five events at once, all-day ones and long titles: every title is read
+    // whole or ends in "…", and what does not fit side by side is one tap away.
+    void overlaps()
+    {
+        demo();
+        const auto zone = QString::fromLatin1(QTimeZone::systemTimeZoneId());
+        const auto today = QDate::currentDate();
+        const auto add = [&](int day, const QString &title, int hour, int minutes, bool allDay = false) {
+            const QDateTime from(today.addDays(day), QTime(hour, 0));
+            const auto text = [&](const QDateTime &t) { return allDay ? t.date().toString(Qt::ISODate) : t.toOffsetFromUtc(t.offsetFromUtc()).toString(Qt::ISODate); };
+            m_backend->call(QStringLiteral("event.save"), {{QStringLiteral("calendar"), QStringLiteral("demo-work")},
+                {QStringLiteral("fields"), QVariantMap{{QStringLiteral("title"), title}, {QStringLiteral("all_day"), allDay}, {QStringLiteral("zone"), zone},
+                    {QStringLiteral("start"), text(from)}, {QStringLiteral("end"), text(allDay ? from.addDays(1) : from.addSecs(minutes * 60))}}}}, {});
+        };
+        const QStringList names{QStringLiteral("Interdepartmental budget reconciliation"), QStringLiteral("Physiotherapy"), QStringLiteral("Call the plumber about the kitchen"),
+                                QStringLiteral("Donaudampfschifffahrtsgesellschaft"), QStringLiteral("Tea")};
+        // Today: one at 15, two at 17. Tomorrow: three at 10 (and one at 15). In two days: five at 10.
+        add(0, names[0], 15, 60);
+        add(0, names[1], 17, 60);
+        add(0, names[2], 17, 90);
+        for (int i = 0; i < 3; ++i)
+            add(1, names[i], 10, 60 + 30 * i);
+        for (int i = 0; i < 5; ++i)
+            add(2, names[i], 10, 120 - 15 * i);
+        for (int i = 0; i < 3; ++i)
+            add(1, QStringLiteral("All day: ") + names[i], 0, 0, true);
+        const auto iso = [&](int day) { return today.addDays(day).toString(Qt::ISODate); };
+        for (const auto &[w, h, n, count] : {std::tuple{360, 720, "phone", 3}, {320, 640, "small-phone", 2}, {720, 360, "landscape", 5}, {860, 800, "small-desktop", 7}, {1280, 800, "desktop", 7}}) {
+            size(w, h);
+            click(QStringLiteral("nav-calendar"));
+            click(QStringLiteral("today"));
+            if (find(QStringLiteral("views"))) {
+                click(QStringLiteral("segment-week"));
+            } else {
+                click(QStringLiteral("view-menu"));
+                click(QStringLiteral("option-week"));
+            }
+            QTRY_COMPARE(find(QStringLiteral("page-calendar"))->property("days").toList().size(), count);
+            for (const int hour : {9, 15}) {
+                auto *hours = find(QStringLiteral("time-flick"));
+                hours->setProperty("contentY", std::min(hours->property("contentHeight").toReal() - hours->height(), hours->property("contentHeight").toReal() * hour / 25));
+                for (const auto *mode : {"dark", "light"}) {
+                    m_theme->setMode(QString::fromLatin1(mode));
+                    shot(QStringLiteral("overlaps%1-%2-%3").arg(hour).arg(QLatin1String(n), QLatin1String(mode)));
+                }
+            }
+            if (count < 7) { // the page turns by the days it shows
+                click(QStringLiteral("next"));
+                QTRY_VERIFY(find(QStringLiteral("day-") + iso(count)) && !find(QStringLiteral("day-") + iso(count - 1)));
+                swipe(QPoint(120, h - 100), QPoint(w - 40, h - 100));
+                QTRY_VERIFY(find(QStringLiteral("day-") + iso(0)) && !find(QStringLiteral("day-") + iso(count)));
+            }
+        }
+        // "+4 more" opens the day with every title whole.
+        size(360, 720);
+        click(QStringLiteral("today"));
+        QTRY_VERIFY(find(QStringLiteral("more-") + iso(2)));
+        click(QStringLiteral("more-") + iso(2));
+        for (const auto &name : names)
+            QTRY_VERIFY(find(QStringLiteral("row-") + name));
+        shot(QStringLiteral("overlaps-list-phone-light"));
+        closeSheet();
+        click(QStringLiteral("more-all-") + iso(1));
+        QTRY_VERIFY(find(QStringLiteral("row-All day: ") + names[2]));
+        closeSheet();
+        click(QStringLiteral("view-menu"));
+        click(QStringLiteral("option-day"));
+        click(QStringLiteral("next"));
+        click(QStringLiteral("next"));
+        find(QStringLiteral("time-flick"))->setProperty("contentY", 9 * 88);
+        shot(QStringLiteral("overlaps-day-phone-light"));
+        for (const auto &name : names)
+            QVERIFY(find(QStringLiteral("event-") + name));
+        click(QStringLiteral("today"));
+    }
+
+    void leavingTheDemoLeavesNothing()
+    {
+        click(QStringLiteral("exit-demo"));
+        QTRY_VERIFY(find(QStringLiteral("try-demo")));
+        QVERIFY(!QFileInfo::exists(m_dir.filePath(QStringLiteral("data"))));
+    }
+
+    // A real account through the interface, in either brand, against the real server.
+    void realAccount()
+    {
+        const auto bin = qEnvironmentVariable("KYCAL_SERVER");
+        if (bin.isEmpty())
+            QSKIP("KYCAL_SERVER is not set: the interface was not tried against the real server");
+        TestServer server(bin);
+        QVERIFY(server.start());
+        size(360, 720);
+        if (status("signed_in").toBool()) {
+            m_backend->signOut();
+            QTRY_VERIFY(find(QStringLiteral("try-demo")));
+        }
+        if (KY_BRAND_KROTRI)
+            click(QStringLiteral("own-server"));
+        type(QStringLiteral("server"), server.origin);
+        type(QStringLiteral("username"), QStringLiteral("sam"));
+        type(QStringLiteral("password"), QStringLiteral("wrong"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("signin-error")), 20000);
+        QCOMPARE(find(QStringLiteral("signin-error"))->property("text").toString(), QStringLiteral("The user name or password is wrong."));
+        shot(QStringLiteral("signin-error-phone-light"));
+        type(QStringLiteral("password"), QStringLiteral("First-Pass-Phrase-1"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("new-password")), 20000);
+        shot(QStringLiteral("new-password-phone-light"));
+        type(QStringLiteral("new-password"), QStringLiteral("Second-Pass-Phrase-2"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(status("signed_in").toBool() && status("calendars").toList().size() > 0, 20000);
+        QVERIFY(!find(QStringLiteral("demo-banner")));
+        QTRY_VERIFY(find(QStringLiteral("memory-only"))); // this test has no keyring, and the app says so
+        shot(QStringLiteral("account-phone-light"));
+        // Whose account this is, on every shape.
+        const auto host = QUrl(server.origin).authority();
+        size(1280, 800);
+        QTRY_VERIFY(find(QStringLiteral("sidebar-server")));
+        QCOMPARE(find(QStringLiteral("sidebar-server"))->property("text").toString(), host);
+        shot(QStringLiteral("account-desktop-light"));
+        size(360, 720);
+        click(QStringLiteral("nav-settings"));
+        QTRY_VERIFY(find(QStringLiteral("settings-server")));
+        QCOMPARE(find(QStringLiteral("settings-server"))->property("text").toString(), QStringLiteral("sam on ") + host);
+        shot(QStringLiteral("account-settings-phone-light"));
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("memory-only-action"));
+
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("On the server"));
+        click(QStringLiteral("all-day"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(find(QStringLiteral("row-On the server")));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing() && status("pending").toInt() == 0, 20000);
+
+        // Without the server the app goes on, and says what waits.
+        server.stop();
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("Written offline"));
+        click(QStringLiteral("all-day"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY_WITH_TIMEOUT(status("offline").toBool() && status("pending").toInt() == 1, 20000);
+        QTRY_VERIFY(find(QStringLiteral("row-Written offline")));
+        shot(QStringLiteral("offline-phone-light"));
+        click(QStringLiteral("nav-settings"));
+        click(QStringLiteral("add-calendar"));
+        click(QStringLiteral("option-link"));
+        shot(QStringLiteral("link-phone-light"));
+        closeSheet();
+        click(QStringLiteral("sign-out"));
+        shot(QStringLiteral("signout-phone-light"));
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY_WITH_TIMEOUT(!status("signed_in").toBool(), 20000);
+    }
+
+    // Everything the window and what it holds knows, seen or not, as text.
+    QString everything()
+    {
+        QString out;
+        QSet<const QObject *> seen;
+        std::function<void(QObject *)> look = [&](QObject *o) {
+            if (!o || seen.contains(o))
+                return;
+            seen.insert(o);
+            const auto *meta = o->metaObject();
+            for (int i = 0; i < meta->propertyCount(); ++i) {
+                auto v = meta->property(i).read(o);
+                if (v.canConvert<QObject *>())
+                    look(v.value<QObject *>());
+                if (v.metaType() == QMetaType::fromType<QJSValue>())
+                    v = v.value<QJSValue>().toVariant();
+                out += v.toString() + QLatin1Char('\n') + QString::fromUtf8(QJsonDocument::fromVariant(v).toJson());
+            }
+            const auto children = o->children();
+            for (auto *c : children)
+                look(c);
+            if (auto *item = qobject_cast<QQuickItem *>(o)) {
+                const auto items = item->childItems();
+                for (auto *c : items)
+                    look(c);
+            }
+        };
+        const auto warned = g_warnings; // looking makes a text field build its context menu, which warns
+        look(m_window);
+        g_warnings = warned;
+        return out;
+    }
+    void signInAs(const TestServer &server, const QString &user)
+    {
+        if (KY_BRAND_KROTRI)
+            click(QStringLiteral("own-server"));
+        type(QStringLiteral("server"), server.origin);
+        type(QStringLiteral("username"), user);
+        type(QStringLiteral("password"), QStringLiteral("First-Pass-Phrase-1"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("new-password")), 20000);
+        type(QStringLiteral("new-password"), QStringLiteral("Second-Pass-Phrase-2"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_backend->ready() && status("calendars").toList().size() > 0, 20000);
+        settle();
+    }
+
+    // Amelie signs out with an event looked at, a draft open and an answer on its way. Bruno signs
+    // in on the same device: nothing in the window may still know of Amelie.
+    void accountsShareNothing()
+    {
+        const auto bin = qEnvironmentVariable("KYCAL_SERVER");
+        if (bin.isEmpty())
+            QSKIP("KYCAL_SERVER is not set: the interface was not tried against the real server");
+        TestServer server(bin);
+        QVERIFY(server.start({QStringLiteral("amelie"), QStringLiteral("bruno")}));
+        size(360, 720);
+        signInAs(server, QStringLiteral("amelie"));
+        for (const auto *title : {"Amelie at the doctor", "Amelie's lunch"}) {
+            click(QStringLiteral("fab"));
+            type(QStringLiteral("event-name"), QString::fromLatin1(title));
+            click(QStringLiteral("all-day"));
+            click(QStringLiteral("sheet-action"));
+            QTRY_VERIFY(find(QStringLiteral("row-") + QString::fromLatin1(title)));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing() && status("pending").toInt() == 0, 20000);
+        click(QStringLiteral("row-Amelie at the doctor"));
+        QTRY_VERIFY(find(QStringLiteral("event-title")));
+        closeSheet();
+        click(QStringLiteral("row-Amelie's lunch"));
+        click(QStringLiteral("event-delete"));
+        click(QStringLiteral("confirm-action"));
+        QTRY_VERIFY(everything().contains(QStringLiteral("Deleted “Amelie's lunch”")));
+        click(QStringLiteral("next"));
+        click(QStringLiteral("fab"));
+        type(QStringLiteral("event-name"), QStringLiteral("Amelie's draft"));
+        QVERIFY(everything().contains(QStringLiteral("Amelie's draft")) && everything().contains(QStringLiteral("Amelie's lunch")));
+
+        bool late = false;
+        m_backend->run(QStringLiteral("view"), {}, [&](const QJsonObject &) { late = true; });
+        m_backend->signOut();
+        settle();
+        QVERIFY2(!everything().contains(QStringLiteral("amelie"), Qt::CaseInsensitive), "after signing out");
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("try-demo")), 20000);
+        QVERIFY2(!everything().contains(QStringLiteral("amelie"), Qt::CaseInsensitive), "at the sign-in screen");
+
+        signInAs(server, QStringLiteral("bruno"));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing(), 20000);
+        QVERIFY(find(QStringLiteral("page-calendar")));
+        QCOMPARE(find(QStringLiteral("page-calendar"))->property("date").toDate(), QDate::currentDate());
+        QVERIFY(!find(QStringLiteral("event-name")));
+        const auto all = everything();
+        QVERIFY(all.contains(QStringLiteral("bruno")));
+        const auto at = all.indexOf(QStringLiteral("amelie"), 0, Qt::CaseInsensitive);
+        QVERIFY2(at < 0, qPrintable(all.mid(std::max<qsizetype>(0, at - 200), 400)));
+        QVERIFY(!late);
+
+        // Bruno's session ends on the server. Signing in again is for Bruno only, and the page stays.
+        click(QStringLiteral("next"));
+        const auto date = find(QStringLiteral("page-calendar"))->property("date");
+        QVERIFY(server.firstPassword(QStringLiteral("reset-password"), QStringLiteral("bruno")));
+        m_backend->sync();
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("expired-action")), 20000);
+        click(QStringLiteral("expired-action"));
+        QTRY_VERIFY(find(QStringLiteral("signin-user")));
+        QCOMPARE(find(QStringLiteral("signin-user"))->property("text").toString(), QStringLiteral("User name: bruno"));
+        QVERIFY(!find(QStringLiteral("username")) && !find(QStringLiteral("server")));
+        shot(QStringLiteral("again-phone-light"));
+        type(QStringLiteral("password"), QStringLiteral("First-Pass-Phrase-1"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("new-password")), 20000);
+        type(QStringLiteral("new-password"), QStringLiteral("Third-Pass-Phrase-3"));
+        click(QStringLiteral("signin"));
+        QTRY_VERIFY_WITH_TIMEOUT(m_backend->ready() && !status("expired").toBool() && !find(QStringLiteral("signin-user")), 20000);
+        QCOMPARE(find(QStringLiteral("page-calendar"))->property("date"), date);
+        m_backend->signOut();
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("try-demo")), 20000);
+    }
+
+    void noWarnings()
+    {
+        g_warnings.removeIf([](const QString &w) { return w.contains(QLatin1String("QtInfo")); });
+        QVERIFY2(g_warnings.isEmpty(), qPrintable(g_warnings.join(QLatin1Char('\n'))));
+    }
+    void cleanupTestCase()
+    {
+        m_engine.reset();
+        m_backend.reset();
+    }
+};
+
+QTEST_MAIN(UiTest)
+#include "uitest.moc"
