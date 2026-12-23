@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=@KY_BRAND_NAME@
+GenericName=Calendar
+Comment=Events, tasks and invitations, also offline
+Exec=kycalendar
+Icon=com.kysecurity.calendar
+Categories=Office;Calendar;
+Keywords=calendar;events;tasks;agenda;reminder;
+StartupNotify=true
+DBusActivatable=false
+X-Purism-FormFactor=Workstation;Mobile;

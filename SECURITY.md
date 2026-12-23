@@ -1,0 +1,49 @@
+# Security policy
+
+This app signs in to a calendar server, keeps a session for it, and keeps a copy of your calendar
+on the device. This page says how to report a problem and what the app is responsible for.
+
+Problems in the **server** belong in the
+[KyCalendar repository](https://github.com/Busnes-app/kycalendar). If you are not sure, report
+here and it will be moved.
+
+## Reporting a vulnerability
+
+Please do not open a public issue. Use GitHub's private form:
+
+1. Open [Security Advisories](https://github.com/Busnes-app/KyCalendar-for-Linux/security/advisories/new).
+2. Describe the problem, the version or commit, and how to reproduce it.
+3. Please keep it private until a fix is available.
+
+You can expect an answer within 2 business days, then an assessment and a timeline. Findings are
+published at the latest after 30 days (critical), 60 (high) or 90 (moderate). You are credited in
+the release notes unless you prefer not to be.
+
+Only the newest version gets fixes.
+
+## What the app is responsible for
+
+- **The session and the offline copy's key** are kept in the Secret Service only: never in a file,
+  a log or the interface code. Without a working keyring they stay in memory and nothing is written
+  to disk. The app says so.
+- **The offline copy** is sealed with AES-256-GCM and bound to its server and user. Signing out
+  deletes it.
+- **One account at a time.** Signing out removes everything of the account from the window, its
+  reminders from the desktop and its answers still on the way, before the next one signs in.
+- **The connection** is HTTPS only: TLS 1.2 or newer, the system's certificate authorities, RSA of
+  at least 2048 bits or elliptic curves of at least 256, SHA-2 signatures. Redirects are never
+  followed. No build accepts plain HTTP, not even to the same machine.
+- **Krotri passwords.** The Krotri build refuses `krotri.app` and every name under it in the
+  self-hosted form, however it is spelled, and takes the password field away.
+- **What a server sends** is untrusted: sizes are bounded, and text is shown as plain text.
+
+## What it does not protect against
+
+- A server you sign in to can read and change every calendar on it that is not end-to-end
+  encrypted. This app cannot open encrypted calendars yet.
+- An address that merely looks like Krotri's is not refused. International names are shown in the
+  `xn--` form after you sign in, which gives a look-alike away.
+- Anyone who can use your unlocked desktop session can open the app, and other programs in the
+  session may be able to read the keyring.
+- A certificate authority your system trusts can vouch for a false server. Certificates are not
+  pinned.

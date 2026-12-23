@@ -32,3 +32,28 @@ qt_add_resources(kycalapp brand PREFIX / FILES "${KY_BRAND_ICON}")
 add_executable(kycalendar main.cpp)
 target_link_libraries(kycalendar PRIVATE kycalapp KF6::DBusAddons)
 set_target_properties(kycalendar PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+ky_brand_configure("${CMAKE_BINARY_DIR}/linux")
+configure_file(../packaging/linux/com.kysecurity.calendar.service.in "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.service" @ONLY)
+install(TARGETS kycalendar RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.desktop" DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.metainfo.xml" DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.service" DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+install(FILES "${KY_BRAND_ICON}" DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+
+# The licence of everything in the package (THIRD_PARTY.md).
+set(_licenses "${CMAKE_INSTALL_DATADIR}/licenses/com.kysecurity.calendar")
+install(FILES ../LICENSE ../THIRD_PARTY.md DESTINATION "${_licenses}")
+install(FILES fonts/OFL.txt DESTINATION "${_licenses}" RENAME SpaceGrotesk.txt)
+install(FILES icons/LICENSE DESTINATION "${_licenses}" RENAME Lucide.txt)
+execute_process(COMMAND ${KYCAL_GO} mod download WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/core" COMMAND_ERROR_IS_FATAL ANY)
+foreach(_module github.com/Busnes-app/ky-primitives github.com/Busnes-app/kycalendar github.com/emersion/go-ical
+    github.com/google/uuid github.com/teambition/rrule-go golang.org/x/net)
+  execute_process(COMMAND ${KYCAL_GO} list -m -f "{{.Dir}}" ${_module} WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/core"
+    OUTPUT_VARIABLE _dir OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  find_file(_text NAMES LICENSE.txt LICENSE PATHS "${_dir}" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+  get_filename_component(_name ${_module} NAME)
+  string(REGEX REPLACE "^net$" "Go" _name "${_name}")
+  install(FILES "${_text}" DESTINATION "${_licenses}" RENAME "${_name}.txt")
+  unset(_text)
+endforeach()

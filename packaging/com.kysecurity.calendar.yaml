@@ -1,0 +1,79 @@
+# The Flatpak for desktops and phones, on x86_64 and aarch64. scripts/bundle.sh builds it.
+id: com.kysecurity.calendar
+runtime: org.kde.Platform
+runtime-version: "6.11"
+sdk: org.kde.Sdk
+default-branch: stable
+command: kycalendar
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --share=network
+  # One instance: KDBusService claims this name (the app ID, so it needs no --own-name).
+  # The session and the offline copy's key live in the Secret Service and nowhere else.
+  - --talk-name=org.freedesktop.secrets
+  # Notifications, the background start and the file chooser go through portals.
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /mkspecs
+  - "*.a"
+modules:
+  - name: qtkeychain
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - -DBUILD_WITH_QT5=OFF
+      - -DBUILD_TEST_APPLICATION=OFF
+      - -DBUILD_TRANSLATIONS=OFF
+      # The default lib64 is not on a Flatpak's library path.
+      - -DCMAKE_INSTALL_LIBDIR=lib
+    sources:
+      - type: archive
+        url: https://github.com/frankosterfeld/qtkeychain/archive/refs/tags/0.18.0.tar.gz
+        sha256: 837af59f2b950760a73eff81ccae817f7d3051183b447438dc610bb984a41691
+
+  # The core needs Go 1.27.5; the SDK's Go extension still has 1.27.3. Build-only: /app/go is
+  # removed again.
+  - name: go
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/go && cp -a . /app/go/
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        only-arches: [x86_64]
+        url: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+        sha256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+      - type: archive
+        only-arches: [aarch64]
+        url: https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
+        sha256: 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
+
+  - name: kycalendar
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - -DKYCAL_GO=/app/go/bin/go
+      - -DKY_BRAND=krotri
+    build-options:
+      env:
+        GOTOOLCHAIN: local
+        # go-sources.json fills this folder; go.sum is checked again as Go reads it.
+        GOMODCACHE: /run/build/kycalendar/.go-mod
+        GOFLAGS: -modcacherw   # so that flatpak-builder can clean up
+        GOPROXY: "off"
+        GOCACHE: /run/build/kycalendar/.gocache
+    run-tests: true
+    test-commands:
+      - ctest --output-on-failure -j4
+    sources:
+      - type: dir
+        path: ..
+        skip: [.git, .claude, .flatpak-builder, build-krotri, build-ky, build-keychain, build-flatpak]
+      - go-sources.json

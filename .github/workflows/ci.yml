@@ -37,6 +37,7 @@ jobs:
           go vet -tags "$TAGS" ./...
           go mod tidy -diff
           go mod verify
+          ../scripts/go-sources.py --check
       - run: scripts/server.sh "$RUNNER_TEMP/kycalendar"
       - name: Tests, with sign-in and sync against the real server
         working-directory: core
@@ -69,3 +70,29 @@ jobs:
         env:
           BRAND: ${{ matrix.brand }}
         run: scripts/desktop-test.sh "build-$BRAND"
+  flatpak:
+    name: flatpak (${{ matrix.brand }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { brand: krotri, arch: x86_64, runner: ubuntu-24.04 }
+          - { brand: krotri, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { brand: ky, arch: x86_64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/install-sdk.sh flatpak-builder
+      - name: Flatpak takes both icons
+        run: for icon in packaging/icons/*/*.svg; do /usr/libexec/flatpak-validate-icon 512 512 "$icon"; done
+      - name: Build, with the app's tests
+        env:
+          KY_BRAND: ${{ matrix.brand }}
+        run: scripts/bundle.sh "$RUNNER_TEMP/${KY_BRAND}-calendar-$(uname -m).flatpak"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.brand }}-calendar-${{ matrix.arch }}
+          path: ${{ runner.temp }}/*.flatpak
