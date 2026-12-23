@@ -55,6 +55,7 @@ type client struct {
 	http    *http.Client
 	origin  string
 	session *Session
+	ended   bool // the server deleted the session's cookie
 	// renewed is told the new CSRF token after the server replaced it.
 	renewed func(csrf string)
 }
@@ -80,7 +81,7 @@ func (c *client) do(ctx context.Context, method, path string, q url.Values, etag
 		return nil, meErr
 	}
 	if meErr != nil || !me.Authenticated {
-		return nil, &Error{Status: http.StatusUnauthorized, Code: "signed_out", Msg: "Your session has ended."}
+		return nil, &Error{Status: http.StatusUnauthorized, Code: "signed_out", Msg: messages["signed_out"]}
 	}
 	for _, k := range fresh.Cookies() {
 		if k.Name == csrfCookie && k.Value != "" {
@@ -97,6 +98,22 @@ func (c *client) do(ctx context.Context, method, path string, q url.Values, etag
 // once sends one request as it is. body is JSON-encoded, except []byte, which goes as it is. etag becomes
 // If-Match. Everything the server sends is bounded and checked here.
 func (c *client) once(ctx context.Context, method, path string, q url.Values, etag string, body, out any) (*http.Response, error) {
+	if c.ended {
+		return nil, &Error{Status: http.StatusUnauthorized, Code: "signed_out", Msg: messages["signed_out"]}
+	}
+	// Every way to a server passes here, so the address is checked here too, not only in the form.
+	if origin, err := normalizeOrigin(c.origin); err != nil {
+		return nil, err
+	} else if origin != c.origin {
+		return nil, fail("bad_address", "The server's address is not valid.")
+	}
+	// Names come from the server and from other people's invitations. One made of dots would name
+	// another address.
+	for _, part := range strings.Split(path[1:], "/") {
+		if part == "" && path != "/" || part == "." || part == ".." {
+			return nil, fail("bad_request", "The item's name is not valid.")
+		}
+	}
 	target := c.origin + path
 	if len(q) > 0 {
 		target += "?" + q.Encode()
@@ -150,7 +167,12 @@ func (c *client) once(ctx context.Context, method, path string, q url.Values, et
 		return nil, &Error{Code: "offline", Msg: "The connection was lost.", sent: true}
 	}
 	if len(raw) > maxBody {
-		return nil, fail("too_large", "The server's answer is too large.")
+		return nil, &Error{Status: resp.StatusCode, Code: "too_large", Msg: "The server's answer is too large.", sent: true}
+	}
+	for _, k := range resp.Cookies() {
+		if c.session != nil && k.Name == sessionCookie && (k.MaxAge < 0 || k.Value == "") {
+			c.ended = true // the server took the session back: it is not sent again
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, answerError(resp.StatusCode, raw)
@@ -163,40 +185,94 @@ func (c *client) once(ctx context.Context, method, path string, q url.Values, et
 	return resp, nil
 }
 
+// messages are this app's own words for the refusals KyCalendar's API names. A server's own text is
+// never shown, kept or logged: it may be anything.
+var messages = map[string]string{
+	"attendees_series_only":    "Guests can only be changed for all events of a series.",
+	"bad_attendee":             "One of the guests' email addresses is not valid.",
+	"bad_parent":               "This task cannot be a step of that one.",
+	"bad_partstat":             "Answer yes, maybe or no.",
+	"bad_task":                 "Check the task's title, dates and repeat.",
+	"conflict":                 "It changed on another device meanwhile.",
+	"csrf_failed":              "The server did not accept this session. Try again.",
+	"events_only":              "This calendar holds events, not tasks.",
+	"export_only":              "This sign-in can only download your calendars.",
+	"forbidden":                "The server does not allow this.",
+	"import_rate_limited":      "Too many imports this hour. Try again later.",
+	"import_running":           "Another import of yours is still running. Wait for it to finish, then try again.",
+	"imports_busy":             "The server is busy with other imports. Try again in a minute.",
+	"invalid":                  "The server did not accept this as it is.",
+	"invite_limit":             "The server lets you send only so many invitations. Try again later.",
+	"no_address":               "Your account has no email address of its own, so you cannot invite or answer.",
+	"not_found":                "This is no longer on the server.",
+	"not_invited":              "You are not invited to this event.",
+	"not_organizer":            "Only the organiser can change who is invited.",
+	"org_import_running":       "Someone in your organisation is importing a file. Try again in a minute.",
+	"org_not_active":           "Your organisation is not active on this server.",
+	"password_change_required": "Choose a new password to finish signing in.",
+	"quota":                    "You have reached a limit of the server: its storage, or the number of calendars.",
+	"rate_limited":             "Too many requests. Wait a few minutes and try again.",
+	"redirect":                 "This address redirects somewhere else. Enter the calendar server's own address.",
+	"refused":                  "The server refused the request.",
+	"scheduling_off":           "Invitations are not turned on for this server.",
+	"sealed_content":           "This item is end-to-end encrypted, so this app cannot change it.",
+	"signed_out":               "Your session has ended.",
+	"tasks_only":               "This calendar holds tasks, not events.",
+	"too_large":                "This is too large for the server.",
+	"too_many_attendees":       "There are too many guests.",
+	"too_many_instances":       "There are too many events to list at once.",
+	"too_many_tasks":           "There are too many tasks to list.",
+	"unavailable":              "The server is not available right now. Try again in a moment.",
+}
+
+// answerError is what a refusal means: by its code when this app knows it, and otherwise by its status.
 func answerError(status int, raw []byte) *Error {
 	var b struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
+		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(raw, &b)
-	e := &Error{Status: status, Code: b.Code, Msg: b.Error}
-	if len(e.Msg) > 300 {
-		e.Msg = e.Msg[:300]
-	}
-	if e.Msg == "" {
-		e.Msg = "The server refused the request."
-	}
-	if e.Code == "" {
+	code := b.Code
+	if messages[code] == "" {
 		switch {
-		case status == http.StatusUnauthorized:
-			e.Code = "signed_out"
-		case status == http.StatusNotFound:
-			e.Code = "not_found"
-		case status == http.StatusTooManyRequests:
-			e.Code = "rate_limited"
 		case status >= 300 && status < 400:
-			e.Code, e.Msg = "redirect", "This address redirects somewhere else. Enter the calendar server's own address."
+			code = "redirect"
+		case status == http.StatusBadRequest, status == http.StatusUnprocessableEntity:
+			code = "invalid"
+		case status == http.StatusUnauthorized:
+			code = "signed_out"
+		case status == http.StatusForbidden:
+			code = "forbidden"
+		case status == http.StatusNotFound:
+			code = "not_found"
+		case status == http.StatusRequestEntityTooLarge:
+			code = "too_large"
+		case status == http.StatusTooManyRequests:
+			code = "rate_limited"
 		case status >= 500:
-			e.Code = "unavailable"
+			code = "unavailable"
 		default:
-			e.Code = "refused"
+			code = "refused"
 		}
 	}
-	return e
+	return &Error{Status: status, Code: code, Msg: messages[code]}
 }
 
 // retryable reports a failure that may pass by itself: no connection, or a busy server.
 func retryable(err error) bool {
 	s := statusOf(err)
-	return codeOf(err) == "offline" || s >= 500 || s == http.StatusTooManyRequests
+	return codeOf(err) == "offline" || !refused(err) && (s >= 500 || s == http.StatusTooManyRequests)
+}
+
+// refused reports a definite no to what was sent: the server's, or this app's own. Everything else says
+// nothing about the change itself (no connection, a certificate, an ended session, a stranger's
+// page in between), so the change is kept and sent again.
+func refused(err error) bool {
+	switch codeOf(err) {
+	case "offline", "weak_certificate", "bad_certificate", "signed_out", "csrf_failed", "password_change_required", "export_only", "org_not_active":
+		return false
+	case "quota", "invite_limit":
+		return true
+	}
+	s := statusOf(err)
+	return s == 0 || s >= 400 && s < 500 && s != http.StatusUnauthorized && s != http.StatusRequestTimeout && s != http.StatusTooManyRequests
 }
