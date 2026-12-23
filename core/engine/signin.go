@@ -109,11 +109,19 @@ func (passwordSignIn) SignIn(ctx context.Context, h *http.Client, c Credentials)
 			if statusOf(err) == http.StatusBadRequest {
 				return nil, fail("bad_password", "The server did not accept the new password. Choose another one, of at least 12 characters.")
 			}
+			if known, ok := err.(*Error); ok && known.sent {
+				return nil, fail("password_unclear", "The connection was lost, so it is not known whether your password was changed. Try the new password first, then the old one.")
+			}
 			return nil, err
 		}
-		// A changed password ends every session: sign in with the new one.
+		// A changed password ends every session: sign in with the new one. When only that fails, the
+		// person must know that the old password is gone.
 		c.Password, c.NewPassword = c.NewPassword, ""
-		return passwordSignIn{}.SignIn(ctx, h, c)
+		s, err := passwordSignIn{}.SignIn(ctx, h, c)
+		if err != nil {
+			return nil, fail("password_changed", "Your password was changed, but signing in did not finish. Sign in with the new password.")
+		}
+		return s, nil
 	}
 	return s, nil
 }
