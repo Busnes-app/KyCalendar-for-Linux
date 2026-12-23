@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 
 Tpl.Button {
     id: b

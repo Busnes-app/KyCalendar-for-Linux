@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // The self-hosted server's own sign-in.

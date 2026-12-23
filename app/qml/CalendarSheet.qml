@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // Makes, subscribes to, changes, imports into and deletes one calendar.

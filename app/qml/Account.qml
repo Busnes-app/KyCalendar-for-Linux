@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
-import com.kysecurity.calendar
+import KyCalendar
 
 // Everything the app shows of one account: its pages, sheets, drafts and choices. The window makes
 // a new one for each account, so nothing of the last one can stay.

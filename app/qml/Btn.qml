@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 
 // A button with words. kind: primary, plain, quiet or danger.
 Tpl.Button {

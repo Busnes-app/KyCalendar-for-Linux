@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // A small month to pick a day from.

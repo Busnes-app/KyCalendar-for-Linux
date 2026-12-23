@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // The session has ended. Who was signed in and how much waits is all that shows; the server gives no
 // reason, so none is claimed.

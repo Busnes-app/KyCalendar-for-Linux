@@ -1,10 +1,11 @@
-# The Flatpak for desktops and phones, on x86_64 and aarch64. scripts/bundle.sh builds it.
-id: com.kysecurity.calendar
+# The Flatpak for desktops and phones, on x86_64 and aarch64. scripts/bundle.sh builds it. This is Krotri
+# Calendar; for KyCalendar that script puts its ID, command and brand into a copy.
+id: com.krotri.calendar
 runtime: org.kde.Platform
 runtime-version: "6.11"
 sdk: org.kde.Sdk
 default-branch: stable
-command: kycalendar
+command: krotri-calendar
 finish-args:
   - --socket=wayland
   - --socket=fallback-x11

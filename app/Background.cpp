@@ -1,4 +1,5 @@
 #include "Background.h"
+#include "Brand.h"
 
 #include <KLocalizedString>
 #include <QDBusConnection>
@@ -55,7 +56,7 @@ void Background::request(bool on)
                         {QStringLiteral("reason"), i18n("Remind you of events while the window is closed.")},
                         {QStringLiteral("autostart"), on},
                         {QStringLiteral("dbus-activatable"), false},
-                        {QStringLiteral("commandline"), QStringList{QStringLiteral("kycalendar"), QStringLiteral("--background")}}};
+                        {QStringLiteral("commandline"), QStringList{QString::fromLatin1(kExecutable), QStringLiteral("--background")}}};
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, path = m_path](QDBusPendingCallWatcher *w) {
         w->deleteLater();

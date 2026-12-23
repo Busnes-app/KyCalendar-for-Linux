@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.calendar
+import KyCalendar
 
 // One of the bundled line icons, drawn in a theme colour (IconProvider in Shell.cpp).
 Image {

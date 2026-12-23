@@ -9,6 +9,11 @@ add_library(kycalapp STATIC
   Theme.cpp Theme.h)
 target_compile_definitions(kycalapp PUBLIC
   KY_BRAND_KROTRI=${KY_BRAND_KROTRI}
+  KY_APP_ID="${KY_APP_ID}"
+  KY_APP_SHORT="${KY_APP_SHORT}"
+  KY_APP_VENDOR="${KY_APP_VENDOR}"
+  KY_APP_DOMAIN="${KY_APP_DOMAIN}"
+  KY_EXECUTABLE="${KY_EXECUTABLE}"
   KY_BRAND_NAME="${KY_BRAND_NAME}"
   KY_BRAND_SUITE="${KY_BRAND_SUITE}"
   KY_BRAND_DEFAULT_THEME="${KY_BRAND_DEFAULT_THEME}"
@@ -29,20 +34,19 @@ qt_add_resources(kycalapp ui PREFIX / FILES ${_qml} ${_icons} themes.json fonts/
 set_source_files_properties("${KY_BRAND_ICON}" PROPERTIES QT_RESOURCE_ALIAS appicon.svg)
 qt_add_resources(kycalapp brand PREFIX / FILES "${KY_BRAND_ICON}")
 
-add_executable(kycalendar main.cpp)
-target_link_libraries(kycalendar PRIVATE kycalapp KF6::DBusAddons)
-set_target_properties(kycalendar PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_executable(${KY_EXECUTABLE} main.cpp)
+target_link_libraries(${KY_EXECUTABLE} PRIVATE kycalapp KF6::DBusAddons)
+set_target_properties(${KY_EXECUTABLE} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 ky_brand_configure("${CMAKE_BINARY_DIR}/linux")
-configure_file(../packaging/linux/com.kysecurity.calendar.service.in "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.service" @ONLY)
-install(TARGETS kycalendar RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.desktop" DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.metainfo.xml" DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-install(FILES "${CMAKE_BINARY_DIR}/linux/com.kysecurity.calendar.service" DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
-install(FILES "${KY_BRAND_ICON}" DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(TARGETS ${KY_EXECUTABLE} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES "${CMAKE_BINARY_DIR}/linux/${KY_APP_ID}.desktop" DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES "${CMAKE_BINARY_DIR}/linux/${KY_APP_ID}.metainfo.xml" DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+install(FILES "${CMAKE_BINARY_DIR}/linux/${KY_APP_ID}.service" DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+install(FILES "${KY_BRAND_ICON}" DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME ${KY_APP_ID}.svg)
 
 # The licence of everything in the package (THIRD_PARTY.md).
-set(_licenses "${CMAKE_INSTALL_DATADIR}/licenses/com.kysecurity.calendar")
+set(_licenses "${CMAKE_INSTALL_DATADIR}/licenses/${KY_APP_ID}")
 install(FILES ../LICENSE ../THIRD_PARTY.md DESTINATION "${_licenses}")
 install(FILES fonts/OFL.txt DESTINATION "${_licenses}" RENAME SpaceGrotesk.txt)
 install(FILES icons/LICENSE DESTINATION "${_licenses}" RENAME Lucide.txt)

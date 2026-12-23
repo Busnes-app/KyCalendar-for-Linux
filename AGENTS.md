@@ -9,7 +9,7 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - `core/bridge`: the C ABI over it. `core/go.mod` and `go.sum` pin the modules; nothing is vendored.
 - `app/`: `Backend` runs engine calls off the GUI thread; `SecretStore` is the keyring; `qml/` is
   the interface; `themes.json` is generated. `packaging/go-sources.json` too.
-- `packaging/`: brand files, desktop metadata, Flatpak manifest. `tests/`: Qt tests.
+- `packaging/`: app IDs, brand files, desktop metadata, Flatpak manifest. `tests/`: Qt tests.
 - `THIRD_PARTY.md`: what is bundled, under which licence; the package installs the texts.
 
 ## Rules
@@ -19,7 +19,10 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - `core/engine/testdata` holds the server's vectors byte for byte; see its PROVENANCE.md.
 - `packaging/brand/*.json` and `app/themes.json` come from ky-ui. Refresh, never edit:
   `node scripts/themes.mjs <ky-ui> origin/main` (`--check` in review).
-- The app ID, binary, D-Bus name, keyring service and data folders never change with the brand.
+- Krotri Calendar and KyCalendar are two apps, installed side by side, that share nothing on a device.
+  `packaging/app-id.json` is the one place for the IDs, and they never change. The binary, D-Bus name, keyring
+  service, folders and file names follow from them in `packaging/brand/brand.cmake`. Nothing may be published
+  before `scripts/check-app.py` has passed on the file; `scripts/bundle.sh` runs it.
 - Secrets go to the Secret Service only. No keyring: keep the session in memory and say so. The
   secret never reaches QML, a log or a file: `Backend::call` refuses the account's own calls.
 - TLS floor (`core/engine/tls.go`): TLS 1.2, RSA 2048, P-256, system authorities, no redirects.
@@ -66,7 +69,7 @@ scripts/dev.sh krotri                                # app build and tests in th
 KYCAL_SERVER=… scripts/dev.sh krotri                 # and the app against the real server
 SHOTS=<dir> scripts/dev.sh krotri -R ui              # screenshots; look at every one
 scripts/desktop-test.sh                              # keyring and notifications, on a private D-Bus session
-scripts/bundle.sh out.flatpak
+scripts/bundle.sh out.flatpak                         # and scripts/check-app.py on it: the right ID and name
 scripts/go-sources.py                                # after any change to core/go.mod
 ```
 
