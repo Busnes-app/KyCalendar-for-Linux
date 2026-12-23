@@ -24,6 +24,10 @@ func (e *Engine) online(timeout time.Duration, f func(context.Context, *client) 
 		return nil, errSignedOut
 	}
 	if err != nil {
+		if known, ok := err.(*Error); ok && known.sent {
+			_, _ = e.sync(none{}) // so that the person can look
+			return nil, fail("unclear", "The server's answer was lost, so it is not known whether this was done. Look before you try again.")
+		}
 		if codeOf(err) == "offline" {
 			return nil, fail("offline", "This needs a connection to the server.")
 		}
@@ -108,9 +112,12 @@ func (e *Engine) updateCalendar(p struct {
 		if len(edit) == 0 {
 			return nil
 		}
-		list, _, err := e.readCalendars(ctx, api)
+		list, lost, err := e.readCalendars(ctx, api)
 		if err != nil {
 			return err
+		}
+		if lost.may([3]string{"", p.ID, ""}) {
+			return errUnreadable
 		}
 		for _, c := range list {
 			_, name := edit["name"]
@@ -127,8 +134,8 @@ func (e *Engine) updateCalendar(p struct {
 // mayChange refuses, before anything is sent, what the server allows only these roles. The caller
 // holds mu.
 func (e *Engine) mayChange(id string, roles ...string) error {
-	if e.state == nil {
-		return errSignedOut
+	if err := e.open(); err != nil {
+		return err
 	}
 	if c := e.state.calendar(id); c == nil || !slices.Contains(roles, c.Role) {
 		return fail("read_only", "This calendar is not yours to change.")
@@ -162,8 +169,11 @@ func (e *Engine) deleteCalendar(p idParam) (any, error) {
 		if !e.speaksFor(api) {
 			return errSignedOut
 		}
-		e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(op Op) bool { return op.Calendar == p.ID && op.ID != e.sending })
-		delete(e.state.Hidden, p.ID)
+		// When this cannot be written down, the changes are sent, and the server says that the calendar is gone.
+		_ = e.change(func() {
+			e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(op Op) bool { return op.Calendar == p.ID && op.ID != e.sending })
+			delete(e.state.Hidden, p.ID)
+		})
 		return nil
 	})
 }

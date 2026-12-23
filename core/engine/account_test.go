@@ -143,7 +143,7 @@ func TestALateYesIsNotForTheNextAccount(t *testing.T) {
 		t.Errorf("the late answer: %v", err)
 	}
 	e.state.Outbox = []Op{{ID: 1, Kind: "event.delete", Calendar: "d", UID: "y"}}
-	if !e.settle(old, op, "", "", nil) || len(e.state.Outbox) != 1 {
+	if e.settle(old, op, "", "", nil) == nil || len(e.state.Outbox) != 1 {
 		t.Errorf("a late answer settled the next account's change: %+v", e.state.Outbox)
 	}
 	nothingOfSam(t, e)
