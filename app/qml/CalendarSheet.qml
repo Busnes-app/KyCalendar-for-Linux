@@ -24,7 +24,7 @@ Sheet {
         App.call(method, params, (ok, err) => { busy = false; if (err) error = err.message; else then(ok) })
     }
     function save() {
-        if (entry) run("calendar.update", { id: entry.id, name: name.text, color: color }, () => close())
+        if (entry) run("calendar.update", { id: entry.id, name: name.text, color: color === (entry.color || U.palette[0]) ? entry.color : color, was: { name: entry.name, color: entry.color } }, () => close())
         else if (mode === "link") run("calendar.subscribe", { url: link.text, name: name.text, color: color }, () => close())
         else run("calendar.create", { name: name.text, color: color, tasks: mode === "tasks" }, () => close())
     }
@@ -34,7 +34,7 @@ Sheet {
         spacing: 16
         Layout.fillWidth: true
         Field { id: link; objectName: "calendar-link"; visible: s.mode === "link" && !s.entry; label: i18n("Link to the calendar"); placeholder: "https://…"; hints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase }
-        Field { id: name; objectName: "calendar-name"; label: i18n("Name"); onAccepted: s.save() }
+        Field { id: name; objectName: "calendar-name"; label: i18n("Name"); onAccepted: s.act() }
         T { text: i18n("Colour"); font.pixelSize: 14; font.weight: Font.Medium }
         Flow {
             Layout.fillWidth: true

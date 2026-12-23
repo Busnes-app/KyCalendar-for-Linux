@@ -28,6 +28,8 @@ C.Popup {
     background: Rectangle { color: Theme.bg; radius: s.phone ? 0 : 16; border.width: s.phone ? 0 : 1; border.color: Theme.line }
     C.Overlay.modal: Rectangle { color: "#66000000" }
 
+    // The button and the Enter key follow one rule.
+    function act() { if (visible && action && !busy) acted() }
     function leave() {
         if (dirty) discard.open(); else close()
     }
@@ -55,7 +57,7 @@ C.Popup {
             spacing: 4
             IconBtn { objectName: "sheet-close"; glyph: "x"; label: i18n("Close"); onClicked: s.leave() }
             T { text: s.title; color: Theme.inkStrong; font.pixelSize: 18; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true }
-            Btn { objectName: "sheet-action"; visible: s.action; text: s.action; kind: "primary"; enabled: !s.busy; onClicked: s.acted() }
+            Btn { objectName: "sheet-action"; visible: s.action; text: s.action; kind: "primary"; enabled: !s.busy; onClicked: s.act() }
         }
         Flickable {
             id: flick

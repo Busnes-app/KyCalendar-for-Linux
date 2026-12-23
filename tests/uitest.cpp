@@ -470,6 +470,143 @@ private Q_SLOTS:
         QTRY_COMPARE(status("invitations").toInt(), 0);
     }
 
+    // More tasks than fit: the first is on top, the list starts there, and new data leaves it where it was.
+    void longLists()
+    {
+        size(360, 720);
+        demo();
+        for (int i = 1; i <= 30; ++i)
+            ask(QStringLiteral("task.save"), {{QStringLiteral("calendar"), QStringLiteral("demo-tasks")},
+                {QStringLiteral("fields"), QJsonObject{{QStringLiteral("title"), QStringLiteral("Step %1").arg(i, 2, 10, QLatin1Char('0'))}, {QStringLiteral("due"), QDate::currentDate().addDays(100 + i).toString(Qt::ISODate)}}}});
+        click(QStringLiteral("nav-calendar"));
+        const auto again = [&] { m_backend->call(QStringLiteral("calendar.show"), {{QStringLiteral("id"), QStringLiteral("demo-work")}, {QStringLiteral("visible"), true}}, {}); settle(); settle(); };
+        again();
+        click(QStringLiteral("nav-tasks"));
+        auto *list = find(QStringLiteral("task-list"));
+        QTRY_VERIFY(list->property("count").toInt() > 30);
+        const auto top = [&](const QString &name) { return find(name)->mapToItem(list, QPointF(0, 0)).y(); };
+        QVERIFY(find(QStringLiteral("task-Send the planning notes")));
+        QVERIFY(top(QStringLiteral("task-Send the planning notes")) >= 0 && top(QStringLiteral("task-Send the planning notes")) < 40);
+        QVERIFY(!find(QStringLiteral("task-Step 30")) || top(QStringLiteral("task-Step 30")) > list->height());
+        click(QStringLiteral("task-Send the planning notes"));
+        closeSheet();
+        list->setProperty("contentY", 1200);
+        settle();
+        QVERIFY(find(QStringLiteral("task-Step 15")) && top(QStringLiteral("task-Step 14")) < top(QStringLiteral("task-Step 15")));
+        const auto before = top(QStringLiteral("task-Step 15"));
+        const int count = list->property("count").toInt();
+        m_backend->call(QStringLiteral("task.save"), {{QStringLiteral("calendar"), QStringLiteral("demo-tasks")},
+            {QStringLiteral("fields"), QVariantMap{{QStringLiteral("title"), QStringLiteral("Last")}, {QStringLiteral("due"), QDate::currentDate().addDays(300).toString(Qt::ISODate)}}}}, {});
+        QTRY_COMPARE(list->property("count").toInt(), count + 1);
+        settle();
+        QVERIFY(find(QStringLiteral("task-Step 15")));
+        QCOMPARE(top(QStringLiteral("task-Step 15")), before);
+        QMetaObject::invokeMethod(list, "positionViewAtEnd");
+        settle();
+        QVERIFY(find(QStringLiteral("show-done")));
+    }
+
+    // Enter saves as the button does: once, and not while the last answer is on its way.
+    void enterFollowsTheButton()
+    {
+        size(360, 720);
+        demo();
+        const auto press = [&](const char *field, int times) {
+            find(QString::fromLatin1(field))->property("input").value<QQuickItem *>()->forceActiveFocus();
+            for (int i = 0; i < times; ++i)
+                QTest::keyClick(m_window, Qt::Key_Return);
+        };
+        const auto count = [&](const QString &title) {
+            int n = 0;
+            const auto open = ask(QStringLiteral("tasks")).toObject()[QLatin1String("open")].toArray();
+            for (const auto &t : open)
+                n += t.toObject()[QLatin1String("title")].toString() == title;
+            const auto days = ask(QStringLiteral("view"), {{QStringLiteral("from"), QDate::currentDate().toString(Qt::ISODate)}, {QStringLiteral("days"), 2}}).toObject()[QLatin1String("days")].toArray();
+            for (const auto &d : days)
+                for (const auto *part : {"timed", "all_day"})
+                    for (const auto &e : d.toObject()[QLatin1String(part)].toArray())
+                        n += e.toObject()[QLatin1String("title")].toString() == title;
+            return n;
+        };
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("fab"));
+        press("event-name", 1); // no title: refused in the same words as the button's
+        QTRY_VERIFY(find(QStringLiteral("event-name")));
+        type(QStringLiteral("event-name"), QStringLiteral("Typed fast"));
+        click(QStringLiteral("all-day"));
+        press("event-name", 3);
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        settle();
+        QCOMPARE(count(QStringLiteral("Typed fast")), 1);
+        click(QStringLiteral("nav-tasks"));
+        click(QStringLiteral("new-task"));
+        type(QStringLiteral("task-name"), QStringLiteral("Typed fast too"));
+        press("task-name", 3);
+        QTRY_VERIFY(!find(QStringLiteral("task-name")));
+        settle();
+        QCOMPARE(count(QStringLiteral("Typed fast too")), 1);
+        click(QStringLiteral("nav-settings"));
+        const auto calendars = status("calendars").toList().size();
+        click(QStringLiteral("add-calendar"));
+        click(QStringLiteral("option-tasks"));
+        type(QStringLiteral("calendar-name"), QStringLiteral("Once"));
+        press("calendar-name", 3);
+        QTRY_VERIFY(!find(QStringLiteral("calendar-name")));
+        settle();
+        QCOMPARE(status("calendars").toList().size(), calendars + 1);
+    }
+
+    // What a server sends is text, and only https:// links can be opened.
+    void serverTextIsOnlyText()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        auto *account = find(QStringLiteral("account"));
+        const auto shows = [&](const char *url) {
+            const QVariantMap event{{QStringLiteral("title"), QStringLiteral("<b>Bold</b> <img src='https://x.example/a.png'>")}, {QStringLiteral("description"), QStringLiteral("<a href='https://x.example'>here</a>")},
+                {QStringLiteral("uid"), QStringLiteral("x")}, {QStringLiteral("start"), QStringLiteral("2026-12-22")}, {QStringLiteral("end"), QStringLiteral("2026-12-23")}, {QStringLiteral("all_day"), true},
+                {QStringLiteral("meeting_url"), QString::fromLatin1(url)}, {QStringLiteral("files"), QVariantList{QVariantMap{{QStringLiteral("name"), QStringLiteral("Plan")}, {QStringLiteral("url"), QString::fromLatin1(url)}}}}};
+            QMetaObject::invokeMethod(account, "showEvent", Q_ARG(QVariant, event));
+            settle();
+            int links = 0;
+            walk(m_window->contentItem(), [&](QQuickItem *i) {
+                links += i->inherits("QQuickAbstractButton") && (i->property("text") == QStringLiteral("Join the meeting") || i->property("text") == QStringLiteral("Plan"));
+                if (i->inherits("QQuickText") && i->property("text").toString().contains(QLatin1Char('<')))
+                    QCOMPARE(i->property("textFormat").toInt(), int(Qt::PlainText));
+            });
+            closeSheet();
+            return links;
+        };
+        QCOMPARE(shows("https://meet.example/1"), 2);
+        for (const auto *url : {"http://meet.example/1", "file:///etc/passwd", "javascript:alert(1)", "HTTPS.example"})
+            QCOMPARE(shows(url), 0);
+    }
+
+    // What is not shown, or was lost, is said.
+    void whatIsMissingIsSaid()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        auto *notices = find(QStringLiteral("notices"));
+        const auto says = [&](const QVariantMap &more, const char *words) {
+            auto st = m_backend->status();
+            st.insert(more);
+            notices->setProperty("st", st);
+            settle();
+            bool said = false;
+            walk(notices, [&](QQuickItem *i) { said |= i->isVisible() && i->property("text").toString().contains(QLatin1String(words)); });
+            return said;
+        };
+        QVERIFY(!says({}, "could not be read") && !says({}, "encrypted calendar"));
+        QVERIFY(says({{QStringLiteral("unread"), 1}}, "One entry from the server could not be read"));
+        QVERIFY(says({{QStringLiteral("unread"), 3}}, "3 entries from the server could not be read"));
+        QVERIFY(says({{QStringLiteral("copy_lost"), true}}, "Changes that had not been sent are gone"));
+        QVERIFY(says({{QStringLiteral("sealed"), -1}}, "did not say whether"));
+        QVERIFY(says({{QStringLiteral("sealed"), 2}}, "2 end-to-end encrypted calendars are not shown"));
+    }
+
     void themesFollowTheBrand()
     {
         QStringList names;
@@ -648,6 +785,37 @@ private Q_SLOTS:
         click(QStringLiteral("sheet-action"));
         QTRY_VERIFY(find(QStringLiteral("row-On the server")));
         QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing() && status("pending").toInt() == 0, 20000);
+
+        // The editor is open while another device's change arrives. The same part was changed, so nothing is
+        // overwritten; opened again, the editor shows what is there now.
+        click(QStringLiteral("row-On the server"));
+        click(QStringLiteral("event-edit"));
+        QTRY_VERIFY(find(QStringLiteral("event-name")));
+        const auto today = QDate::currentDate().toString(Qt::ISODate);
+        const auto event = ask(QStringLiteral("view"), {{QStringLiteral("from"), today}, {QStringLiteral("days"), 2}}).toObject()[QLatin1String("days")].toArray()[0].toObject()[QLatin1String("all_day")].toArray()[0].toObject();
+        QCOMPARE(event[QLatin1String("title")].toString(), QStringLiteral("On the server"));
+        QJsonObject ref{{QStringLiteral("calendar"), event[QLatin1String("calendar_id")]}, {QStringLiteral("uid"), event[QLatin1String("uid")]}, {QStringLiteral("scope"), QStringLiteral("all")}};
+        const auto base = ask(QStringLiteral("event.edit"), ref).toObject();
+        auto fields = base;
+        fields[QLatin1String("title")] = QStringLiteral("Changed elsewhere");
+        ref[QLatin1String("base")] = base;
+        ref[QLatin1String("fields")] = fields;
+        ask(QStringLiteral("event.save"), ref); // stands in for the other device: a version the form has not seen
+        m_backend->sync();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_backend->syncing() && status("pending").toInt() == 0, 20000);
+        type(QStringLiteral("event-name"), QStringLiteral("Mine"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY_WITH_TIMEOUT(status("problems").toList().size() == 1, 20000);
+        QTRY_VERIFY(find(QStringLiteral("row-Changed elsewhere")));
+        const auto problem = QStringLiteral("problem-%1-action").arg(status("problems").toList()[0].toMap()[QStringLiteral("id")].toInt());
+        click(problem);
+        QTRY_VERIFY(find(QStringLiteral("event-theirs")));
+        QVERIFY(find(QStringLiteral("event-theirs"))->property("text").toString().contains(QStringLiteral("Changed elsewhere")));
+        QCOMPARE(find(QStringLiteral("event-name"))->property("text").toString(), QStringLiteral("Mine"));
+        shot(QStringLiteral("changed-elsewhere-phone-light"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("row-Mine")) && !m_backend->syncing() && status("pending").toInt() == 0 && status("problems").toList().isEmpty(), 20000);
+        QVERIFY(!find(QStringLiteral("row-Changed elsewhere")));
 
         // Without the server the app goes on, and says what waits.
         server.stop();

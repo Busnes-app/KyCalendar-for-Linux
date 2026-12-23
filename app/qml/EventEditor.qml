@@ -9,6 +9,8 @@ Sheet {
     required property var host
     property var ref: null // {calendar, uid, rid, scope} of the event being changed
     property var form: ({}) // the engine's own fields, so whatever is not shown is kept
+    property var base: null // what the engine gave for the event being changed: it goes back with the edit
+    property var theirs: null // the event as it is now, when it was changed elsewhere too
     property date from: new Date()
     property date to: new Date() // the last day itself for an all-day event
     property bool allDay: false
@@ -41,7 +43,7 @@ Sheet {
         if (!f.title) name.input.forceActiveFocus()
     }
     function create(day, minutes) {
-        ref = null; problem = 0; invited = false
+        ref = null; base = null; theirs = null; problem = 0; invited = false
         if (!writable.length) { host.say(i18n("There is no calendar you can add events to.")); return }
         const d = new Date(day.getFullYear(), day.getMonth(), day.getDate())
         // Without a tapped time: the next whole hour today, or 9:00 on another day.
@@ -59,15 +61,26 @@ Sheet {
         App.call("event.edit", r, (ok, err) => {
             if (err) { host.say(err.message); return }
             invited = !!e.organizer && e.organizer !== App.status.email
-            ref = r; calendar.value = e.calendar_id
-            fill(ok, (e.attendees ?? []).map(a => a.email).filter(a => a !== App.status.email))
+            ref = r; base = ok; theirs = null; calendar.value = e.calendar_id
+            fill(ok, ok.guests)
         })
     }
-    // A change the server refused, back in the editor as a new event.
+    // A change that was not saved, back in the editor: on top of the event as it is now, or as a new
+    // event when there is none.
     function reopen(p) {
-        ref = null; problem = p.id; invited = false
+        if (!p.uid) { renew(p); return }
+        const r = { calendar: p.calendar, uid: p.uid, rid: p.rid ?? "", scope: p.scope || "all" }
+        App.call("event.edit", r, (ok, err) => {
+            if (err) { renew(p); return }
+            ref = r; base = ok; theirs = ok; problem = p.id; invited = false
+            calendar.value = p.calendar
+            fill(p.fields, p.guests ?? ok.guests)
+        })
+    }
+    function renew(p) {
+        ref = null; base = null; theirs = null; problem = p.id; invited = false
         calendar.value = (writable.find(c => c.id === p.calendar) ?? writable[0])?.id
-        fill(Object.assign({}, p.fields, { repeat: p.fields.repeat?.freq === "custom" ? { freq: "" } : p.fields.repeat }), [])
+        fill(Object.assign({}, p.fields, { repeat: p.fields.repeat?.freq === "custom" ? { freq: "" } : p.fields.repeat }), p.guests ?? [])
     }
     function move(start) { // moving the start keeps the length
         const by = start.getTime() - from.getTime()
@@ -83,7 +96,7 @@ Sheet {
             f.end = allDay ? U.ds(U.add(to, 1)) : U.iso(to)
         }
         f.repeat = freq === "custom" ? form.repeat : freq === "weekly" && weekdays.length ? { freq: freq, weekdays: weekdays } : { freq: freq }
-        const p = Object.assign({ calendar: calendar.value, fields: f }, ref ?? {})
+        const p = Object.assign({ calendar: calendar.value, fields: f, base: base }, ref ?? {})
         const list = guests.text.split(/[\s,;]+/).filter(x => x)
         if (guests.visible) p.attendees = list
         busy = true
@@ -96,7 +109,13 @@ Sheet {
         })
     }
 
-    Field { id: name; objectName: "event-name"; label: i18n("Title"); onAccepted: s.save() }
+    Notice {
+        objectName: "event-theirs"
+        visible: !!s.theirs
+        kind: "warning"
+        text: s.theirs ? i18nc("title, time, place", "This event was changed on another device. It now reads: “%1”, %2%3. Saving puts your version in its place.", s.theirs.title, U.when(s.theirs), s.theirs.location ? ", " + s.theirs.location : "") : ""
+    }
+    Field { id: name; objectName: "event-name"; label: i18n("Title"); onAccepted: s.act() }
     Pick {
         id: calendar
         objectName: "event-calendar"

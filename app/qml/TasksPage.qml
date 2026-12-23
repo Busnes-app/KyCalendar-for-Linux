@@ -16,10 +16,10 @@ Item {
     readonly property bool hasList: (App.status.calendars ?? []).some(c => c.tasks)
     Component.onCompleted: load()
     Connections { target: App; function onRevisionChanged() { p.load() } }
-    function load() { App.call("tasks", {}, (ok, err) => { if (ok) { open = ok.open; done = ok.done; loaded = true } }) }
+    function load() { App.call("tasks", {}, (ok, err) => { if (ok) { const y = list.contentY; open = ok.open; done = ok.done; loaded = true; list.forceLayout(); list.contentY = y; list.returnToBounds() } }) }
     function tick(t) {
         const now = t.status === "COMPLETED" ? "NEEDS-ACTION" : "COMPLETED"
-        App.call("task.save", { calendar: t.calendar_id, uid: t.uid, fields: { status: now } }, (ok, err) => { if (err) host.say(err.message) })
+        App.call("task.save", { calendar: t.calendar_id, uid: t.uid, base: t, fields: { status: now } }, (ok, err) => { if (err) host.say(err.message) })
     }
 
     component Row: Tpl.Button {

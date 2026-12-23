@@ -11,9 +11,9 @@ Item {
     property bool loaded: false
     Component.onCompleted: load()
     Connections { target: App; function onRevisionChanged() { p.load() } }
-    function load() { App.call("invitations", {}, (ok, err) => { if (ok) { list = ok; loaded = true } }) }
+    function load() { App.call("invitations", {}, (ok, err) => { if (ok) { const y = view.contentY; list = ok; loaded = true; view.forceLayout(); view.contentY = y; view.returnToBounds() } }) }
     function withCalendar(e) { const c = App.status.calendars.find(x => x.id === e.calendar_id); return Object.assign({}, e, { color: c?.color, calendar_name: c?.name }) }
-    function reply(e, answer) { App.call("event.rsvp", { calendar: e.calendar_id, uid: e.uid, scope: "all", answer: answer }, (ok, err) => { if (err) host.say(err.message) }) }
+    function reply(e, answer) { App.call("event.rsvp", { calendar: e.calendar_id, uid: e.uid, scope: "all", etag: e.etag, answer: answer }, (ok, err) => { if (err) host.say(err.message) }) }
 
     ColumnLayout {
         anchors.fill: parent
