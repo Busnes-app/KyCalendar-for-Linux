@@ -21,7 +21,7 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
   `node scripts/themes.mjs <ky-ui> origin/main` (`--check` in review).
 - The app ID, binary, D-Bus name, keyring service and data folders never change with the brand.
 - Secrets go to the Secret Service only. No keyring: keep the session in memory and say so. The
-  secret never reaches QML, a log or a file.
+  secret never reaches QML, a log or a file: `Backend::call` refuses the account's own calls.
 - TLS floor (`core/engine/tls.go`): TLS 1.2, RSA 2048, P-256, system authorities, no redirects.
   It matches the Android client.
 - Krotri Account is the Krotri build's first choice, and has no approved Linux design: its button is
@@ -34,6 +34,11 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - Everything the window knows of one account lives in `Account.qml`, made anew for each account.
   `Backend::leaveAccount` drops the answers still on their way; in the core, `speaksFor` and `quiet`
   keep a late request of one account out of the next. `accountsShareNothing` walks every object.
+- Every change of something that exists carries the version the person saw (`base`, `etag`, `was`):
+  `core/engine/revision.go`. A local clock is never a version. Never send `If-Match` with a version
+  nobody here has seen.
+- Server text never reaches a message, a log or the store: `client.go` maps codes to our own words.
+- Every call gets an answer. Enter and the button share `Sheet.act()`. What cannot be read is counted.
 - What the server is certain to refuse is refused before anything is queued or sent.
 - The server's name shows in the sidebar, at the top of Settings and when signing in again.
 - No title breaks inside a word. The page shows as many days as can be read (`CalendarPage.fits`);

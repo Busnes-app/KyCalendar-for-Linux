@@ -10,6 +10,13 @@ set(pin "${CMAKE_MATCH_1}")
 if(NOT pin OR NOT manifest MATCHES "qtkeychain/archive[^\n]*\n *sha256: ${pin}\n")
   message(FATAL_ERROR "scripts/keychain.sh and the Flatpak manifest name different versions of QtKeychain")
 endif()
+# What the app may reach: no files of the person's, no other names on the bus.
+string(REGEX MATCH "finish-args:\n(( [^\n]*)?\n)+" args "${manifest}")
+string(REGEX MATCHALL "\n *- --[^\n]*" args "${args}")
+list(TRANSFORM args REPLACE "^\n *- " "")
+if(NOT args STREQUAL "--socket=wayland;--socket=fallback-x11;--share=ipc;--device=dri;--share=network;--talk-name=org.freedesktop.secrets")
+  message(FATAL_ERROR "The Flatpak's permissions changed: ${args}")
+endif()
 foreach(brand krotri ky)
   set(dir "${OUT}/${brand}")
   execute_process(COMMAND ${CMAKE_COMMAND} -DKY_BRAND=${brand} -DKY_BRAND_OUT=${dir} -DKY_VERSION=${VERSION}

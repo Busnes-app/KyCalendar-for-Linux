@@ -26,8 +26,14 @@ Only the newest version gets fixes.
 - **The session and the offline copy's key** are kept in the Secret Service only: never in a file,
   a log or the interface code. Without a working keyring they stay in memory and nothing is written
   to disk. The app says so.
-- **The offline copy** is sealed with AES-256-GCM and bound to its server and user. Signing out
-  deletes it.
+- **The offline copy** is sealed with AES-256-GCM and bound to its server and user, in a folder only
+  you can open. Signing out deletes it and the entry in the keyring, and ends the session on the
+  server. If any of the three fails the app says so, and a sign-out cut short goes on at the next
+  start.
+- **Your changes and other people's.** Every change names the version you were looking at. One made
+  to a newer version is merged where different parts changed, and otherwise given back to you. The
+  exception is a calendar's own name and colour, for which the server has no versions: the app looks
+  right before it writes and sends only what you changed.
 - **One account at a time.** Signing out removes everything of the account from the window, its
   reminders from the desktop and its answers still on the way, before the next one signs in.
 - **The connection** is HTTPS only: TLS 1.2 or newer, the system's certificate authorities, RSA of
@@ -35,7 +41,9 @@ Only the newest version gets fixes.
   followed. No build accepts plain HTTP, not even to the same machine.
 - **Krotri passwords.** The Krotri build refuses `krotri.app` and every name under it in the
   self-hosted form, however it is spelled, and takes the password field away.
-- **What a server sends** is untrusted: sizes are bounded, and text is shown as plain text.
+- **What a server sends** is untrusted: sizes are bounded, text is shown as plain text, links open
+  only when they are `https://`, and errors are told in the app's own words. Entries the app cannot
+  read are counted and shown as such.
 
 ## What it does not protect against
 
@@ -45,5 +53,10 @@ Only the newest version gets fixes.
   `xn--` form after you sign in, which gives a look-alike away.
 - Anyone who can use your unlocked desktop session can open the app, and other programs in the
   session may be able to read the keyring.
+- An older offline copy put back in place of the newest, by someone who can write to your files, is
+  not noticed. The next sync corrects it. Unsent changes in it may be sent again.
+- Go and Qt keep passwords and keys in memory that this app cannot wipe.
+- An account that an administrator has disabled looks like an ended session to this app: it asks you
+  to sign in again and keeps the offline copy until you sign out.
 - A certificate authority your system trusts can vouch for a false server. Certificates are not
   pinned.

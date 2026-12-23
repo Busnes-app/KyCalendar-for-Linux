@@ -29,5 +29,5 @@ Checked against KyCalendar-for-Android `origin/HEAD` and KyCalendar 2a57a52 on 2
 | End-to-end encrypted calendars | Missing | KyCalendar's exported core has no way to open or seal them. The app counts them and says that they are not shown |
 | Demo | Done | |
 | Themes | Done | Six pairs per brand, following the system |
-| Languages | Partial | Every text of the interface can be translated (`po/`); no translations yet, and the core's and server's error messages are English |
+| Languages | Partial | Every text of the interface can be translated (`po/`); no translations yet, and the core's error messages are English. The server's own words are never shown |
 | Widgets | Missing | |
