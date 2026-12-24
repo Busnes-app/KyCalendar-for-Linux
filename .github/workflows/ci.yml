@@ -68,4 +68,4 @@ jobs:
       - name: The keyring and notifications, on a private session bus
         env:
           BRAND: ${{ matrix.brand }}
-        run: scripts/desktop-test.sh "build-$BRAND"
+        run: KYCAL_SERVER="$RUNNER_TEMP/kycalendar" scripts/desktop-test.sh "build-$BRAND"
