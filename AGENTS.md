@@ -38,16 +38,27 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
   `core/engine/revision.go`. A local clock is never a version. Never send `If-Match` with a version
   nobody here has seen.
 - Work a person did is never lost without a word. It is saved when it is on the disk: `Engine.change`
-  writes first and answers after, and puts the state back when the write fails. The form stays open.
-- A store that cannot be read is never written over (`store.go`: try again, stop, or put aside and say so).
-  The core holds the one lock on the data folder, taken before the store or the keyring is read.
-- The server offers no identity for a new item. After an unclear answer (`Uncertain`) nothing is sent again
-  or matched by title and time: `lookAlikes` finds candidates and the person answers.
+  writes first and answers after. A write that fails before the rename leaves the old state, here and there,
+  and the form stays open; one that fails after it leaves the new state and `save_unsure`, and nothing is
+  written before a check.
+- Every change on the disk goes through `disk` in `store.go`. `failure_test.go` lets each step of each chain
+  fail before, fail after, and end the process. A new step or chain is run there too.
+- A store that cannot be read is never written over (`store.go`: try again, stop, or put aside and say so);
+  one from a newer version is left alone. The core holds two locks, on the data folder and on a file outside it,
+  taken before the store or the keyring is read, and checks that the folder is still the same before it writes.
+- Every request that changes something is marked on the disk first (`remember`, `doing`). After an unclear answer
+  `landed` compares with the server. The server offers no identity for a new item, so that is never sent again
+  without the person's yes, also when nothing like it is found.
 - An unreadable or missing entry is not a deleted one: `keep` holds the older version, marked stale.
-- The keyring gets one request at a time, until it has really ended (`SecretStore`). The note `leaving` is on
-  the disk before a sign-out touches anything.
-- An ended session (`expired`) hides everything and is written down. No text claims a reason.
-- Reminders name nothing unless the setting `reminders/details` is on.
+- The keyring gets one request at a time, until it has really ended (`SecretStore`). The note `leaving` names the
+  sessions that are being left or have not arrived. It is on the disk before a sign-out touches anything and before
+  the keyring is given a new account's secret, and goes last. The next start signs out whom it names. Nobody is in
+  before it is gone.
+- Signing out deletes what may refuse first, the store last, and ends the server's session after that.
+- An ended session (`expired`) hides everything and is written down. A copy opens by a permission (`.ok`), not by the
+  absence of a ban: no permission, or none for 30 days, and the server is asked first. No text claims a reason.
+- Reminders name nothing unless the setting `reminders/details` is on. They go with it, with the session and with
+  the account.
 - Server text never reaches a message, a log or the store: `client.go` maps codes to our own words.
 - Every call gets an answer. Enter and the button share `Sheet.act()`. What cannot be read is counted.
 - What the server is certain to refuse is refused before anything is queued or sent.

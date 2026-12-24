@@ -65,6 +65,8 @@ single sign-on, and there is no push, so the app syncs when it opens and every f
 - The session and the key of the offline copy are kept in the desktop's keyring (Secret Service).
   Without a keyring the app keeps nothing on the device and says so.
 - The offline copy is encrypted (AES-256-GCM). Signing out deletes it.
+- After you restore a backup, look through your calendar: the app cannot tell an older copy from the newest
+  ([SECURITY.md](SECURITY.md)).
 - Reminders say how soon, not what, until you choose otherwise in Settings.
 - The app talks to your calendar server only. There is no telemetry.
 
