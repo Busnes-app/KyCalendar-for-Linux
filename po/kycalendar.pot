@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-23 15:18-0500\n"
+"POT-Creation-Date: 2026-12-24 00:07-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -246,6 +246,12 @@ msgstr ""
 #: app/qml/Again.qml
 msgid "Your session has ended. Your calendar opens again after you sign in."
 msgstr ""
+
+#: app/qml/Again.qml
+msgid "One change has not been sent yet."
+msgid_plural "%1 changes have not been sent yet."
+msgstr[0] ""
+msgstr[1] ""
 
 #: app/qml/Again.qml
 msgid "One change has not been sent yet. It is kept on this device."
