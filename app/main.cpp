@@ -1,4 +1,5 @@
 #include "Backend.h"
+#include "Brand.h"
 #include "Background.h"
 #include "Reminders.h"
 #include "SecretStore.h"
@@ -10,6 +11,20 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QStandardPaths>
+
+namespace {
+// One file for this app ID in the session's runtime folder, which nothing replaces while somebody is logged in. In a
+// Flatpak every start of the app shares the part of it that is named after the app.
+QString lockFile()
+{
+    const QDir runtime(qEnvironmentVariable("XDG_RUNTIME_DIR"));
+    const auto id = QString::fromLatin1(kAppId);
+    if (runtime.path() == QLatin1String(".") || !runtime.exists())
+        return {}; // then the lock in the data folder is the only one
+    const QDir shared(runtime.filePath(QStringLiteral("app/") + id));
+    return QFile::exists(QStringLiteral("/.flatpak-info")) && shared.exists() ? shared.filePath(QStringLiteral("lock")) : runtime.filePath(id + QStringLiteral(".lock"));
+}
+}
 
 int main(int argc, char *argv[])
 {
@@ -34,6 +49,7 @@ int main(int argc, char *argv[])
     Theme theme(&settings);
     Background background(&settings);
     Backend backend(dataDir, &secrets, &settings);
+    backend.setLock(lockFile());
     Reminders reminders(&backend);
 
     QQmlApplicationEngine engine;

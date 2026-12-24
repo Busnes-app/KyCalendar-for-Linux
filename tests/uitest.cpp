@@ -640,17 +640,52 @@ private Q_SLOTS:
         QVERIFY(find(QStringLiteral("aside-action")));
         shots(QStringLiteral("aside"));
         size(360, 720);
-        // A new item without a clear answer: both answers are there, and what the server holds is named.
-        const QVariantMap like{{QStringLiteral("uid"), l1("x")}, {QStringLiteral("title"), l1("Lunch with the whole team")}, {QStringLiteral("start"), l1("2026-12-23T12:00:00Z")}, {QStringLiteral("all_day"), false}};
-        const QVariantMap asked{{QStringLiteral("id"), 7}, {QStringLiteral("kind"), l1("event.create")}, {QStringLiteral("title"), l1("Lunch")}, {QStringLiteral("like"), like}};
-        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{asked}}}, "did not say whether it saved"));
-        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{asked}}}, "Lunch with the whole team"));
-        QVERIFY(find(QStringLiteral("unclear-7-action")) && find(QStringLiteral("unclear-7-second")));
+        QVERIFY(says({{QStringLiteral("save_unsure"), true}}, "the disk reported an error with it"));
+        shots(QStringLiteral("save-unsure"));
+        size(360, 720);
+        // What is not known is not called "not saved".
+        const auto problem = [&](bool unclear) { return QVariantMap{{QStringLiteral("problems"), QVariantList{QVariantMap{{QStringLiteral("id"), 3}, {QStringLiteral("kind"), l1("event.update")}, {QStringLiteral("title"), l1("Lunch")}, {QStringLiteral("message"), l1("The reason.")}, {QStringLiteral("unclear"), unclear}}}}}; };
+        QVERIFY(says(problem(false), "was not saved"));
+        QVERIFY(says(problem(true), "The reason.") && !says(problem(true), "was not saved"));
+    }
+
+    // New items without a clear answer: one notice for all, which can wait. The sheet has every answer for each,
+    // names what the server holds, and closing it answers nothing.
+    void unclearItemsWaitForAnAnswer()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        const auto l1 = [](const char *text) { return QString::fromUtf8(text); };
+        const auto like = [&](const char *uid, const char *title, const char *start) { return QVariantMap{{QStringLiteral("uid"), l1(uid)}, {QStringLiteral("title"), l1(title)}, {QStringLiteral("start"), l1(start)}, {QStringLiteral("all_day"), false}}; };
+        const auto item = [&](int id, const char *title, const QVariantList &alike, bool hidden) {
+            return QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("kind"), l1("event.create")}, {QStringLiteral("title"), l1(title)}, {QStringLiteral("start"), l1("2026-12-24T12:00:00Z")}, {QStringLiteral("like"), alike}, {QStringLiteral("hidden"), hidden}};
+        };
+        const QVariantList items{item(7, "Lunch", {like("x", "Lunch with the whole team", "2026-12-24T12:00:00Z"), like("y", "Lunch", "2026-12-25T12:00:00Z")}, false),
+            item(8, "Dentist", {}, false), item(9, "A title that is much longer than any phone is wide, as some of them are", {}, true)};
+        auto *notices = find(QStringLiteral("notices"));
+        auto st = m_backend->status();
+        st.insert(QStringLiteral("unclear"), items);
+        notices->setProperty("st", st);
+        settle();
+        QCOMPARE(find(QStringLiteral("unclear"))->property("text").toString(), QStringLiteral("The server did not say whether it saved 3 new items."));
+        shots(QStringLiteral("unclear-notice"));
+        size(360, 720);
+        click(QStringLiteral("unclear-action"));
+        auto *sheet = find(QStringLiteral("account"))->findChild<QObject *>(QStringLiteral("unclear-sheet"));
+        QVERIFY(sheet && sheet->property("opened").toBool());
+        sheet->setProperty("items", items);
+        settle();
+        for (const auto *name : {"unclear-7-like-0", "unclear-7-like-1", "unclear-7-saved", "unclear-7-again", "unclear-8-saved", "unclear-8-again", "unclear-9-again", "unclear-later"})
+            QVERIFY2(find(QString::fromLatin1(name)), name);
+        QVERIFY(!find(QStringLiteral("unclear-8-like-0")));
+        QVERIFY(find(QStringLiteral("unclear-7-like-0"))->property("text").toString().contains(QStringLiteral("Lunch with the whole team")));
         shots(QStringLiteral("unclear"));
         size(360, 720);
-        auto hidden = asked;
-        hidden.remove(QStringLiteral("like"));
-        QVERIFY(says({{QStringLiteral("unclear"), QVariantList{hidden}}}, "It holds an entry that cannot be read"));
+        const int revision = m_backend->revision();
+        click(QStringLiteral("unclear-later"));
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QCOMPARE(m_backend->revision(), revision); // nothing was asked of the engine
     }
 
     // Reminders name nothing until the person says so, next to one sentence about the locked screen.
@@ -1074,6 +1109,14 @@ private Q_SLOTS:
         QCOMPARE(find(QStringLiteral("signin-user"))->property("text").toString(), QStringLiteral("User name: bruno"));
         QVERIFY(!find(QStringLiteral("username")) && !find(QStringLiteral("server")));
         shots(QStringLiteral("again"));
+        // The same page when the server has to be asked first: no password, one button, and nothing sounds lost.
+        find(QStringLiteral("again"))->setProperty("asking", true);
+        settle();
+        QVERIFY(find(QStringLiteral("again-ask")) && find(QStringLiteral("again-signout")) && !find(QStringLiteral("password")));
+        QVERIFY(find(QStringLiteral("again-text"))->property("text").toString().contains(QStringLiteral("Nothing was deleted")));
+        shots(QStringLiteral("again-ask"));
+        find(QStringLiteral("again"))->setProperty("asking", false);
+        settle();
         size(360, 720);
         click(QStringLiteral("again-signout"));
         shot(QStringLiteral("again-signout-phone-light"));

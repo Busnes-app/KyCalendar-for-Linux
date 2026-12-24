@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
 import com.kysecurity.calendar
-import "Util.js" as U
 
 // What a person should know about this account right now, above every page.
 Flickable {
@@ -48,7 +47,8 @@ Flickable {
             onActed: App.sync()
         }
         Notice { objectName: "sync-error"; visible: App.syncError; kind: "warning"; text: i18n("Your calendar could not be updated: %1", App.syncError); action: i18n("Try now"); onActed: App.sync() }
-        Notice { objectName: "save-failed"; visible: !!n.st.save_failed; kind: "danger"; text: i18n("This device cannot save right now, so changes are refused. Check the free space. What was saved before is safe.") }
+        Notice { objectName: "save-failed"; visible: !!n.st.save_failed; kind: "danger"; text: i18n("This device cannot save right now, so changes are refused. Check the free space. What was saved before is still there.") }
+        Notice { objectName: "save-unsure"; visible: !!n.st.save_unsure; kind: "warning"; text: i18n("Your last change is saved, but the disk reported an error with it. The app looks at the disk again before it saves anything else.") }
         Notice {
             objectName: "memory-only"
             visible: !!n.st.memory_only && !n.memoryRead
@@ -77,30 +77,25 @@ Flickable {
             action: i18n("OK")
             onActed: n.sealedRead = true
         }
-        // Nobody but the person can say whether an item on the server is the one that got no answer.
-        Repeater {
-            model: n.st.unclear ?? []
-            Notice {
-                required property var modelData
-                readonly property var like: modelData.like ?? null
-                objectName: "unclear-" + modelData.id
-                kind: "warning"
-                text: i18n("The server did not say whether it saved “%1”.", modelData.title) + " " + (!like ? i18n("It holds an entry that cannot be read. Is that yours?")
-                      : like.start ? i18nc("title, date and time", "There is one now called “%1”, %2. Is that yours?", like.title, U.due(like.start)) : i18n("There is one now called “%1”. Is that yours?", like.title))
-                action: i18n("Yes, it is saved")
-                second: i18n("No, save mine too")
-                function reply(same) { App.call("unclear.answer", { id: modelData.id, same: same }, (ok, err) => { if (err) n.host.say(err.message); else App.sync() }) }
-                onActed: reply(true)
-                onSecondActed: reply(false)
-            }
+        // One notice for all of them, and it can wait: nothing is sent again before the person has looked.
+        Notice {
+            readonly property var items: n.st.unclear ?? []
+            objectName: "unclear"
+            visible: items.length > 0
+            kind: "warning"
+            text: items.length === 1 ? i18n("The server did not say whether it saved “%1”.", items[0].title)
+                                     : i18np("The server did not say whether it saved one new item.", "The server did not say whether it saved %1 new items.", items.length)
+            action: i18n("Look")
+            onActed: n.host.showUnclear()
         }
         Repeater {
             model: n.st.problems ?? []
             Notice {
                 required property var modelData
                 objectName: "problem-" + modelData.id
-                kind: "danger"
-                text: i18nc("an item's title, the server's reason", "“%1” was not saved. %2", modelData.title, modelData.message)
+                kind: modelData.unclear ? "warning" : "danger"
+                text: modelData.unclear ? i18nc("an item's title, what is not known about it", "“%1”: %2", modelData.title, modelData.message)
+                                        : i18nc("an item's title, the server's reason", "“%1” was not saved. %2", modelData.title, modelData.message)
                 action: modelData.fields || modelData.task ? i18n("Open it again") : ""
                 second: i18n("Dismiss")
                 onActed: n.host.reopen(modelData)
