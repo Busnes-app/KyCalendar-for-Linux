@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QTimer>
 #include <QVariant>
+#include <optional>
 
 class Backend;
 
@@ -29,7 +30,9 @@ private Q_SLOTS:
 
 private:
     void clear();
+    bool open() const;
     Backend *m_backend;
     QTimer m_timer;
-    bool m_open = false;
+    int m_time = 0; // counts how often the account was closed: a reminder asked for before that is not shown
+    std::optional<bool> m_open; // unknown until the app is ready
 };
