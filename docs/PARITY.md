@@ -18,7 +18,7 @@ Checked against KyCalendar-for-Android `origin/HEAD` and KyCalendar 2a57a52 on 2
 | Reminders | Done | One setting for all events; tasks bring their own. They name nothing until you choose it, because a locked screen shows them |
 | Reminders with the window closed | Partial | Through the Background portal; not tried on a phone |
 | Push | Missing | The app syncs when opened, when the network returns, and every five minutes while it runs |
-| Encrypted offline copy, offline edits, merge | Done | 92 days back, 300 ahead; other months need a connection |
+| Encrypted offline copy, offline edits, merge | Done | 92 days back, 300 ahead; other months need a connection. After 30 days offline the server must say yes once before the copy opens |
 | Calendars and task lists: add, rename, colour, hide, delete | Done | |
 | Sharing a calendar | Missing | Calendars shared with you are shown |
 | Subscriptions to outside calendars | Done | The server reads the link |

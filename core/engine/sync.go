@@ -19,10 +19,18 @@ const (
 	maxExtra    = 24
 )
 
-// api is a client for the signed-in session, or nil.
+// api is a client for the signed-in session, or nil when nothing is open.
 func (e *Engine) api() *client {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.closed() {
+		return nil
+	}
+	return e.client()
+}
+
+// client is a client for the session, also while the server is still being asked about it. The caller holds mu.
+func (e *Engine) client() *client {
 	if e.session == nil || e.expired {
 		return nil
 	}
@@ -55,28 +63,56 @@ func (e *Engine) sync(none) (any, error) {
 		return e.status(), nil
 	}
 	defer e.syncing.Unlock()
-	api := e.api()
+	e.mu.Lock()
+	api, asking := e.client(), e.asking
+	if e.expired && e.lost {
+		e.refuse() // the disk may take it now
+	}
+	e.mu.Unlock()
 	if api == nil {
 		return e.status(), nil
 	}
 	ctx, cancel := e.within(5 * time.Minute)
 	defer cancel()
-	err := e.push(ctx, api)
+	var err error
+	if asking {
+		err = e.ask(ctx, api)
+	}
+	if err == nil {
+		err = e.lookAgain(ctx, api)
+	}
+	if err == nil {
+		err = e.push(ctx, api)
+	}
 	if err == nil {
 		err = e.pull(ctx, api)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.note(ctx, err); err != nil {
+	if err := e.heard(ctx, err); err != nil {
 		return nil, err
 	}
 	return e.statusLocked(), nil
 }
 
-// note records what a failed request says about the connection, and passes on only an error
+// ask opens a kept account when the server says yes to its session.
+func (e *Engine) ask(ctx context.Context, api *client) error {
+	if _, _, err := e.readCalendars(ctx, api); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.speaksFor(api) {
+		return errSignedOut
+	}
+	e.confirm()
+	return nil
+}
+
+// heard records what a failed request says about the connection, and passes on only an error
 // the person must see. A request that ended with its session (ctx) says nothing about the connection.
 // The caller holds mu.
-func (e *Engine) note(ctx context.Context, err error) error {
+func (e *Engine) heard(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		e.offline = false
@@ -86,11 +122,7 @@ func (e *Engine) note(ctx context.Context, err error) error {
 	case statusOf(err) == http.StatusUnauthorized, codeOf(err) == "password_change_required":
 		// The answer is the same for every reason a session can end, so none is given. It is written
 		// down: after a restart nothing opens either. The work that waits stays.
-		e.expired = true
-		if e.state != nil && !e.state.Ended {
-			e.state.Ended = true
-			e.save()
-		}
+		e.refuse()
 		return nil
 	case retryable(err):
 		e.offline = true
@@ -127,7 +159,7 @@ func (e *Engine) next(api *client) (*Op, error) {
 	now, held := e.now(), map[[2]string]bool{}
 	for _, op := range e.state.Outbox {
 		since := now.Sub(op.Sent)
-		waits := op.Ask != nil || op.Uncertain && op.Done == nil && since >= 0 && since < settleTime
+		waits := op.Ask != nil || op.creates() && op.Uncertain && op.Done == nil && since >= 0 && since < settleTime
 		if op.Task != nil && op.Task.Parent != nil {
 			waits = waits || held[[2]string{op.Calendar, *op.Task.Parent}]
 		}
@@ -154,7 +186,7 @@ func (e *Engine) settle(api *client, op Op, uid, etag string, err error) error {
 	case err == nil:
 		if err := e.stored(op, saved{uid, etag}); err != nil {
 			// The server has it and this device cannot write that down. It stays in the queue as sent,
-			// so it is not sent again; on the disk it is marked as unclear.
+			// so it is not sent again; on the disk it is marked as maybe sent.
 			e.state.Outbox[at].Done = &saved{uid, etag}
 			return errNoRoom
 		}
@@ -194,7 +226,8 @@ func (e *Engine) stateOutbox() []Op {
 	return e.state.Outbox
 }
 
-// remember writes down what is about to be sent. The caller does not hold mu.
+// remember writes down what is about to be sent, and answers nil only when that will last. The caller does not
+// hold mu.
 func (e *Engine) remember(api *client, op Op) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -202,10 +235,15 @@ func (e *Engine) remember(api *client, op Op) error {
 	if !e.speaksFor(api) || at < 0 {
 		return errSignedOut
 	}
-	if e.change(func() { e.state.Outbox[at] = op }) != nil {
-		return errNoRoom
+	before := e.state.Outbox[at]
+	e.state.Outbox[at] = op
+	if e.save() == written {
+		return nil
 	}
-	return nil
+	// When the disk has the mark after all, it says "maybe sent" of something that was not: that is only looked
+	// up once more.
+	e.state.Outbox[at] = before
+	return errNoRoom
 }
 
 // stored takes a change that the server has out of the queue, and moves what was made on top of it on. The
@@ -252,9 +290,10 @@ func (e *Engine) problem(op Op, rest []Op, err error) Problem {
 	_ = errors.As(err, &message)
 	p := Problem{ID: e.state.id(), Kind: op.Kind, Title: op.Title, Message: message.Msg, Calendar: op.Calendar,
 		Fields: op.Fields, Guests: op.Attendees, Task: op.Task}
-	if codeOf(err) == "conflict" && strings.HasSuffix(op.Kind, ".update") {
+	if code := codeOf(err); (code == "conflict" || code == "unclear") && strings.HasSuffix(op.Kind, ".update") {
 		p.UID, p.RID, p.Scope = op.UID, op.RID, op.Scope
 	}
+	p.Unclear = codeOf(err) == "unclear"
 	if strings.HasSuffix(op.Kind, ".create") {
 		for _, o := range rest {
 			if o.Calendar != op.Calendar || o.UID != op.UID || !strings.HasSuffix(o.Kind, ".update") {
@@ -328,8 +367,21 @@ func (e *Engine) send(ctx context.Context, api *client, op *Op) (uid, etag strin
 		path = "/api/tasks/"
 	}
 	path += url.PathEscape(op.Calendar) + "/" + url.PathEscape(op.UID)
+	// It may be there already, from a try whose answer never came or could not be written down.
+	again := op.Uncertain
+	if again {
+		if done, etag, err := e.landed(ctx, api, op, false); done || err != nil {
+			return "", etag, err
+		}
+	}
 	for {
 		var out saved
+		unsent := *op
+		op.Uncertain, op.Sent = true, e.clock()
+		if err := e.remember(api, *op); err != nil {
+			*op = unsent
+			return "", "", err
+		}
 		switch op.Kind {
 		case "event.update":
 			_, err = api.do(ctx, http.MethodPut, path, nil, op.ETag, eventBody{Fields: *op.Fields, Scope: op.Scope, RecurrenceID: op.RID, Attendees: op.Attendees}, &out)
@@ -350,8 +402,19 @@ func (e *Engine) send(ctx context.Context, api *client, op *Op) (uid, etag strin
 		default:
 			return "", "", fail("internal", "This change cannot be sent.")
 		}
+		if known, ok := err.(*Error); ok && !known.sent { // it was refused, or never left this device
+			op.Uncertain = again
+		}
 		if s := statusOf(err); s != http.StatusPreconditionFailed && s != http.StatusPreconditionRequired {
 			return "", out.ETag, err
+		}
+		op.Uncertain = false
+		if again { // the first try may have changed it
+			done, etag, err := e.landed(ctx, api, op, true)
+			if err == nil && !done {
+				err = errUnknown
+			}
+			return "", etag, err
 		}
 		// It changed elsewhere since the person saw it.
 		if op.Tries++; op.Tries > maxTries {
@@ -361,6 +424,57 @@ func (e *Engine) send(ctx context.Context, api *client, op *Op) (uid, etag strin
 			return "", "", err
 		}
 	}
+}
+
+var errUnknown = fail("unclear", "The server did not say whether it saved this change, and the entry looks different now. Look at it, and make the change again if you still want it.")
+
+// landed looks whether an earlier try of op, whose answer nobody has, reached the server. done: it did. Otherwise
+// nil means that the server still has the version op was made from, or that this list does not show the item:
+// then the version in the request decides, which the server takes only once. refused: the server just said
+// that it has another version.
+func (e *Engine) landed(ctx context.Context, api *client, op *Op, refused bool) (done bool, etag string, err error) {
+	still := fail("conflict", "It changed on another device, so it was not deleted. Look at it and delete it again if you still want to.")
+	if strings.HasPrefix(op.Kind, "task.") {
+		list, _, err := e.readTasks(ctx, api)
+		if err != nil {
+			return false, "", err
+		}
+		i := slices.IndexFunc(list, func(t Task) bool { return t.CalendarID == op.Calendar && t.UID == op.UID })
+		switch {
+		case i < 0:
+			return false, "", nil
+		case op.Kind == "task.update" && op.Task.in(&list[i]):
+			return true, list[i].ETag, nil
+		case list[i].ETag == op.ETag && !refused:
+			return false, "", nil
+		case op.Kind == "task.delete":
+			return false, "", still
+		}
+		return false, "", errUnknown
+	}
+	found, hidden, err := e.findOnServer(ctx, api, op)
+	if err != nil {
+		return false, "", err
+	}
+	if found == nil {
+		// One occurrence of a series that is there and in another version is gone.
+		return refused && !hidden && op.Kind == "event.delete" && op.Scope == "this", "", nil
+	}
+	e.mu.Lock()
+	viewer, guests := e.viewer, []string{}
+	if e.state != nil {
+		guests = e.guests(found)
+	}
+	e.mu.Unlock()
+	switch {
+	case op.Kind == "event.update" && op.in(found, guests, viewer), op.Kind == "event.rsvp" && found.MyStatus == op.Partstat:
+		return true, found.ETag, nil
+	case found.ETag == op.ETag && !refused:
+		return false, "", nil
+	case op.Kind == "event.delete":
+		return false, "", still
+	}
+	return false, "", errUnknown
 }
 
 var errUnreadable = fail("conflict", "The server's copy of it could not be read, so nothing was overwritten.")
@@ -393,32 +507,12 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 		op.ETag, op.TaskBase = theirs.ETag, &theirs
 		return nil
 	}
-	near := e.now()
-	if op.Base != nil {
-		if s, _, ok := spanOf(op.Base.Start, op.Base.End, op.Base.AllDay, time.UTC); ok {
-			near = s
-		}
-	}
 	e.mu.Lock()
 	viewer := e.viewer
 	e.mu.Unlock()
-	var found *Event
-	hidden := false
-	for _, at := range []time.Time{near, e.now()} {
-		events, lost, err := e.readEvents(ctx, api, at.Add(-maxRange/2), at.Add(maxRange/2), op.Calendar)
-		if err != nil {
-			return err
-		}
-		hidden = hidden || lost.mayItem(op.Calendar, op.UID)
-		for i := range events {
-			if events[i].UID == op.UID && (op.RID == "" || events[i].RecurrenceID == op.RID) {
-				found = &events[i]
-				break
-			}
-		}
-		if found != nil {
-			break
-		}
+	found, hidden, err := e.findOnServer(ctx, api, op)
+	if err != nil {
+		return err
 	}
 	if found == nil && hidden {
 		return errUnreadable
@@ -452,21 +546,43 @@ func (e *Engine) rebase(ctx context.Context, api *client, op *Op) error {
 	return nil
 }
 
+// findOnServer is the event op is about as the server has it now, or nil. hidden: an entry nobody can read may
+// be it.
+func (e *Engine) findOnServer(ctx context.Context, api *client, op *Op) (found *Event, hidden bool, err error) {
+	near := e.clock()
+	if op.Base != nil {
+		if s, _, ok := spanOf(op.Base.Start, op.Base.End, op.Base.AllDay, time.UTC); ok {
+			near = s
+		}
+	}
+	for _, at := range []time.Time{near, e.clock()} {
+		events, lost, err := e.readEvents(ctx, api, at.Add(-maxRange/2), at.Add(maxRange/2), op.Calendar)
+		if err != nil {
+			return nil, false, err
+		}
+		hidden = hidden || lost.mayItem(op.Calendar, op.UID)
+		for i := range events {
+			if events[i].UID == op.UID && (op.RID == "" || events[i].RecurrenceID == op.RID) {
+				return &events[i], hidden, nil
+			}
+		}
+	}
+	return nil, hidden, nil
+}
+
 // sendCreate makes a new item. The server names items itself and takes no name or key from the app, so
 // sending again after an unclear answer could make a second one. So the try is written down before it
-// goes out, and after an unclear one the server's list is looked through first: when nothing there can be
-// this item it is sent again, and otherwise the person is asked. The app never decides that by itself: the
-// same event may come from another device.
+// goes out, and after an unclear one nothing is sent again before the person says so: the server's list only
+// tells what to ask. It may be old, the item may have been changed or moved since, and one that looks the
+// same may come from another device.
 func (e *Engine) sendCreate(ctx context.Context, api *client, op *Op) (uid, etag string, err error) {
 	if op.Uncertain {
 		like, hidden, err := e.lookAlikes(ctx, api, op)
 		if err != nil {
 			return "", "", err
 		}
-		if len(like) > 0 || hidden {
-			op.Ask = &Ask{Like: like}
-			return "", "", fail("ask", "Is it there already?")
-		}
+		op.Ask = &Ask{Like: like, Hidden: hidden}
+		return "", "", fail("ask", "Is it there already?")
 	} else {
 		e.mu.Lock()
 		known := e.knownUIDs(op.Calendar)
@@ -498,6 +614,30 @@ func (e *Engine) sendCreate(ctx context.Context, api *client, op *Op) (uid, etag
 		op.Uncertain = false
 	}
 	return out.UID, out.ETag, err
+}
+
+// lookAgain looks once more for the items a question is open about: what can be said about them may have
+// changed.
+func (e *Engine) lookAgain(ctx context.Context, api *client) error {
+	e.mu.Lock()
+	ops := slices.Clone(e.stateOutbox())
+	e.mu.Unlock()
+	for _, op := range ops {
+		if op.Ask == nil {
+			continue
+		}
+		like, hidden, err := e.lookAlikes(ctx, api, &op)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		at := slices.IndexFunc(e.stateOutbox(), func(o Op) bool { return o.ID == op.ID && o.Ask != nil })
+		if e.speaksFor(api) && at >= 0 {
+			e.state.Outbox[at].Ask = &Ask{Like: like, Hidden: hidden}
+		}
+		e.mu.Unlock()
+	}
+	return nil
 }
 
 func (e *Engine) clock() time.Time {
@@ -775,7 +915,7 @@ func (e *Engine) pull(ctx context.Context, api *client) error {
 	st.WindowFrom, st.WindowTo = from, to
 	st.Scheduling, st.Sealed, st.Unread, st.LastSync = settings.Scheduling, sealedCount, lostCalendars.count+lostEvents.count+lostTasks.count, e.now()
 	e.extra = nil
-	e.save()
+	e.confirm()
 	return nil
 }
 
@@ -818,7 +958,7 @@ func (e *Engine) fetchRange(p struct {
 		return nil, errSignedOut
 	}
 	if err != nil {
-		if err := e.note(ctx, err); err != nil {
+		if err := e.heard(ctx, err); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"covered": false}, nil

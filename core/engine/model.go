@@ -5,6 +5,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -235,8 +236,8 @@ type Op struct {
 	TaskBase  *Task       `json:"task_base,omitempty"`
 	Title     string      `json:"title"`
 	Tries     int         `json:"tries,omitempty"`
-	// Uncertain: a create may have reached the server at Sent, and nobody knows whether it was stored.
-	// This is on the disk before the request goes out. Known are the items that were there before.
+	// Uncertain: it may have reached the server at Sent, and nobody knows whether it was stored. This is on
+	// the disk before the request goes out. For a new item Known are those that were there before.
 	Uncertain bool      `json:"uncertain,omitempty"`
 	Sent      time.Time `json:"sent,omitzero"`
 	Known     []string  `json:"known,omitempty"`
@@ -246,16 +247,20 @@ type Op struct {
 	Done *saved `json:"done,omitempty"`
 }
 
+// creates: the server gives the item its name, and a second try would make a second one.
+func (op *Op) creates() bool { return strings.HasSuffix(op.Kind, ".create") }
+
 // saved is what the server answers to a change it stored.
 type saved struct {
 	UID  string `json:"uid"`
 	ETag string `json:"etag"`
 }
 
-// Ask is a question about a create without an answer. An empty Like means that the server's list holds
-// an entry nobody can read.
+// Ask is a question about a create without an answer, and what the server's list had to say about it at the
+// last look: items that may be it, and whether it holds a new entry nobody can read.
 type Ask struct {
-	Like []Alike `json:"like,omitempty"`
+	Like   []Alike `json:"like,omitempty"`
+	Hidden bool    `json:"hidden,omitempty"`
 }
 
 // Alike is an item on the server that may be the one that was sent.
@@ -280,6 +285,8 @@ type Problem struct {
 	UID      string      `json:"uid,omitempty"`
 	RID      string      `json:"rid,omitempty"`
 	Scope    string      `json:"scope,omitempty"`
+	// Unclear: nobody knows whether it was done.
+	Unclear bool `json:"unclear,omitempty"`
 }
 
 // State is everything kept for one account. It is written to disk only sealed (store.go).
@@ -304,15 +311,17 @@ type State struct {
 	NextID     int64           `json:"next_id"`
 	Ended      bool            `json:"ended,omitempty"`      // the server ended the session: closed until the next sign-in
 	AsideSeen  int             `json:"aside_seen,omitempty"` // how many copies put aside the person has been told of
+	Good       time.Time       `json:"good,omitzero"`        // when the server last said yes to this session
+	Doing      []string        `json:"doing,omitempty"`      // what was asked of the server at once and has no answer yet
 }
 
-func newState() *State { return &State{Version: 1, Hidden: map[string]bool{}, NextID: 1} }
+func newState() *State { return &State{Version: stateVersion, Hidden: map[string]bool{}, NextID: 1} }
 
 // copy is the state as it is now. Lists read from the server are replaced and never changed in place, so
 // both may share those.
 func (s *State) copy() *State {
 	out := *s
-	out.Outbox, out.Problems, out.Hidden = slices.Clone(s.Outbox), slices.Clone(s.Problems), maps.Clone(s.Hidden)
+	out.Outbox, out.Problems, out.Hidden, out.Doing = slices.Clone(s.Outbox), slices.Clone(s.Problems), maps.Clone(s.Hidden), slices.Clone(s.Doing)
 	return &out
 }
 

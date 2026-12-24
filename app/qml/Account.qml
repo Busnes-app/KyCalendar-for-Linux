@@ -30,6 +30,7 @@ Item {
         if (p.kind === "event.create" || p.kind === "event.update") eventEditor.reopen(p)
         else if (p.kind === "task.create" || p.kind === "task.update") taskEditor.reopen(p)
     }
+    function showUnclear() { unclearSheet.open() }
     function say(text) { said(text) }
 
     readonly property var sections: [
@@ -98,6 +99,7 @@ Item {
     EventEditor { id: eventEditor; objectName: "event-editor"; host: a }
     TaskEditor { id: taskEditor; objectName: "task-editor"; host: a }
     CalendarSheet { id: calendarSheet; objectName: "calendar-sheet"; host: a }
+    UnclearSheet { id: unclearSheet; objectName: "unclear-sheet"; host: a }
 
     Shortcut { enabled: a.visible; sequences: [StandardKey.New]; onActivated: a.section === "tasks" ? a.newTask(null) : a.newEvent(page.date, -1) }
     Shortcut { enabled: a.visible; sequences: [StandardKey.Refresh]; onActivated: App.sync() }

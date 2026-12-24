@@ -40,6 +40,8 @@ public:
     QString syncError() const { return m_syncError; }
     QString blocked() const { return m_blocked; }
 
+    // A file outside the data folder that this app ID locks too. Set before start().
+    void setLock(const QString &path) { m_lock = path; }
     void start();
     Q_INVOKABLE void retry(); // after blocked
     // Runs one engine method off this thread; done gets {"ok": …} or {"error": …}.
@@ -67,7 +69,13 @@ Q_SIGNALS:
 
 private:
     void open();
-    void block(const QJsonObject &answer);
+    void block(const QJsonObject &answer, std::function<void()> again = {});
+    void keep(const QByteArray &secret);
+    void finishArriving();
+    void takeBack();
+    void inMemory();
+    void settled();
+    void keepRefusal();
     void leaveAccount();
     void depart(bool real);
     void finishLeaving(const QString &also);
@@ -80,6 +88,7 @@ private:
     static QByteArray invoke(const QByteArray &method, const QByteArray &params);
 
     QString m_dataDir;
+    QString m_lock;
     SecretStore *m_secrets;
     QSettings *m_settings;
     QThreadPool m_pool;
@@ -90,12 +99,15 @@ private:
     QVariantMap m_signedOut;
     QString m_syncError;
     QString m_blocked;
+    std::function<void()> m_again; // what retry() does; empty: start from the beginning
     QByteArray m_zone;
     int m_revision = 0;
     int m_account = 0;
+    int m_session = 0; // counts sign-ins and departures: what was asked for an older one is dropped
     bool m_ready = false;
     bool m_syncing = false;
     bool m_syncAgain = false;
     bool m_keyring = false;
     bool m_departing = false;
+    bool m_refusing = false;
 };

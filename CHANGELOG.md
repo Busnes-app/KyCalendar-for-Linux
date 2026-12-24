@@ -18,9 +18,12 @@ The first version.
   merges, or shows both and lets you decide.
 - A change is saved when it is on the disk; if it cannot be, the form stays open and says so. An offline
   copy that cannot be opened is put aside and not written over.
-- When the server's answer to a new event or task is lost, the app asks you instead of making a second one.
+- When the server's answer to a new event or task is lost, the app asks you before it sends anything again.
+  The questions wait in one place, and you may decide later.
+- A calendar copy that a newer version of the app wrote is left alone, and the app says so.
 - Entries that cannot be read and a sign-out that did not finish are said.
-- An ended session closes the calendar until you sign in again. Drafts and unsent changes are kept.
+- An ended session closes the calendar until you sign in again. Drafts and unsent changes are kept. After 30
+  days without the server the app asks it once before it opens the copy.
 - Calendars and task lists: add, change, hide, delete; subscribe to a link; import CSV files.
 - Try demo, with sample events and no account.
 - Krotri Calendar and KyCalendar are two apps with their own IDs and can be installed side by side.

@@ -27,8 +27,13 @@ bool changesData(const QString &method)
 {
     static const QStringList reads{QStringLiteral("view"), QStringLiteral("status"), QStringLiteral("tasks"), QStringLiteral("invitations"),
                                    QStringLiteral("event.edit"), QStringLiteral("reminders"), QStringLiteral("zone"), QStringLiteral("server.check"),
-                                   QStringLiteral("leaving")};
+                                   QStringLiteral("leaving"),    QStringLiteral("refusal")};
     return !reads.contains(method);
+}
+
+QString codeOf(const QJsonObject &answer)
+{
+    return answer[QLatin1String("error")].toObject()[QLatin1String("code")].toString();
 }
 
 bool queuesWork(const QString &method)
@@ -85,13 +90,14 @@ void Backend::run(const QString &method, const QJsonObject &params, Done done)
 void Backend::open()
 {
     m_zone = QTimeZone::systemTimeZoneId();
-    run(QStringLiteral("init"), {{QStringLiteral("dir"), m_dataDir}, {QStringLiteral("zone"), QString::fromLatin1(m_zone)}}, [this](const QJsonObject &first) {
+    run(QStringLiteral("init"), {{QStringLiteral("dir"), m_dataDir}, {QStringLiteral("lock"), m_lock}, {QStringLiteral("zone"), QString::fromLatin1(m_zone)}}, [this](const QJsonObject &first) {
         if (!first.contains(QLatin1String("ok"))) {
             block(first);
             return;
         }
         m_status = m_signedOut = first[QLatin1String("ok")].toObject().toVariantMap();
-        // Set while an account is being left: a sign-out cut short goes on now, and nobody is signed in again.
+        // There is a note about an account that was being left or had not arrived. Which one that is, the engine
+        // says when it sees the secret; without a secret there is nothing to keep.
         const bool leaving = m_status.value(QStringLiteral("leaving")).toBool();
         m_signedOut[QStringLiteral("leaving")] = false;
         m_secrets->read([this, leaving](SecretStore::Result r, const QByteArray &secret) {
@@ -105,16 +111,18 @@ void Backend::open()
                 m_ready = true;
                 Q_EMIT statusChanged();
                 if (leaving)
-                    Q_EMIT trouble(i18n("Signing out has not finished, because the keyring does not answer. The app tries again when it starts."));
+                    Q_EMIT trouble(i18n("The last sign-in or sign-out has not finished, because the keyring does not answer. The app tries again when it starts."));
                 return;
             }
             run(QStringLiteral("resume"), {{QStringLiteral("secret"), kept}}, [this, leaving](const QJsonObject &a) {
-                if (leaving) {
+                const auto code = codeOf(a);
+                if (a[QLatin1String("ok")].toObject()[QLatin1String("leaving")].toBool() || (leaving && code == QLatin1String("signed_out"))) {
                     depart(true);
                     return;
                 }
-                if (a[QLatin1String("error")].toObject()[QLatin1String("code")] == QLatin1String("store")) {
-                    // The copy is there and does not open just now. Signing in would put another in its place.
+                if (!code.isEmpty() && code != QLatin1String("signed_out")) {
+                    // The copy is there and does not open just now, or not with this version. Signing in would put
+                    // another in its place.
                     block(a);
                     return;
                 }
@@ -130,8 +138,10 @@ void Backend::open()
     });
 }
 
-void Backend::block(const QJsonObject &answer)
+// Nothing opens, for the reason in answer, until again has gone well.
+void Backend::block(const QJsonObject &answer, std::function<void()> again)
 {
+    m_again = std::move(again);
     m_blocked = answer[QLatin1String("error")].toObject()[QLatin1String("message")].toString();
     m_ready = true;
     Q_EMIT statusChanged();
@@ -144,7 +154,10 @@ void Backend::retry()
     m_blocked.clear();
     m_ready = false;
     Q_EMIT statusChanged();
-    open();
+    if (const auto again = std::exchange(m_again, {}))
+        again();
+    else
+        open();
 }
 
 void Backend::start()
@@ -178,7 +191,7 @@ void Backend::checkZone()
 void Backend::refresh(bool dataChanged)
 {
     run(QStringLiteral("status"), {}, [this, dataChanged](const QJsonObject &a) {
-        if (m_ready) // while an account is being left, the engine may still answer for it
+        if (m_ready && m_blocked.isEmpty()) // while an account is being left, the engine may still answer for it
             setStatus(a[QLatin1String("ok")].toObject(), dataChanged);
     });
 }
@@ -193,8 +206,9 @@ void Backend::leaveAccount()
     m_syncError.clear();
     m_settings->remove(QStringLiteral("calendar/last"));
     m_status = m_signedOut;
-    m_ready = false;
+    m_ready = m_refusing = false;
     ++m_account;
+    ++m_session;
     Q_EMIT statusChanged();
     Q_EMIT accountChanged();
     Q_EMIT syncingChanged();
@@ -217,6 +231,29 @@ void Backend::setStatus(const QJsonObject &status, bool dataChanged)
         ++m_revision;
         Q_EMIT revisionChanged();
     }
+    if (m_status[QStringLiteral("lost")].toBool())
+        keepRefusal();
+}
+
+// The server ended the session and the disk cannot keep that: the keyring does, so that the next start does not
+// open the calendar. When it cannot either, the next look at the status tries again.
+void Backend::keepRefusal()
+{
+    if (m_refusing || !m_keyring)
+        return;
+    m_refusing = true;
+    run(QStringLiteral("refusal"), {}, [this, of = m_session](const QJsonObject &a) {
+        if (of != m_session)
+            return; // somebody signed in meanwhile, and the keyring has theirs or gets it
+        if (!a.contains(QLatin1String("ok"))) {
+            m_refusing = false;
+            return;
+        }
+        m_secrets->write(QJsonDocument(a[QLatin1String("ok")].toObject()).toJson(QJsonDocument::Compact), [this, of](SecretStore::Result r) {
+            if (of == m_session)
+                m_refusing = r == SecretStore::Result::Ok;
+        });
+    });
 }
 
 void Backend::answer(const QJSValue &done, const QJsonObject &result)
@@ -236,7 +273,7 @@ void Backend::call(const QString &method, const QVariantMap &params, const QJSVa
 {
     // The account's own calls carry the session secret: they are made here and never by the interface.
     static const QStringList own{QStringLiteral("init"), QStringLiteral("resume"), QStringLiteral("signin"), QStringLiteral("signout"), QStringLiteral("memory_only"),
-                                 QStringLiteral("leaving")};
+                                 QStringLiteral("leaving"), QStringLiteral("refusal")};
     if (own.contains(method)) {
         answer(done, failure(QStringLiteral("internal"), i18n("Something went wrong.")));
         return;
@@ -260,50 +297,94 @@ void Backend::signIn(const QString &origin, const QString &username, const QStri
                         {QStringLiteral("password"), password}, {QStringLiteral("new_password"), newPassword},
                         {QStringLiteral("persist"), m_keyring}};
     run(QStringLiteral("signin"), p, [this, done](const QJsonObject &a) {
-        if (!a.contains(QLatin1String("ok"))) {
-            answer(done, a);
-            return;
-        }
-        answer(done, {{QStringLiteral("ok"), QJsonObject{}}});
-        const auto ok = a[QLatin1String("ok")].toObject();
-        const bool changed = ok[QLatin1String("changed")].toBool();
-        if (changed)
+        answer(done, a.contains(QLatin1String("ok")) ? QJsonObject{{QStringLiteral("ok"), QJsonObject{}}} : a);
+        if (codeOf(a) == QLatin1String("unfinished")) { // the account before is half gone: the next start goes on
             leaveAccount();
-        const auto finish = [this] {
-            arrive();
-            sync();
-        };
-        if (!m_keyring) {
-            finish();
+            block(a);
+        }
+        if (!a.contains(QLatin1String("ok")))
+            return;
+        const auto ok = a[QLatin1String("ok")].toObject();
+        const auto secret = QJsonDocument(ok[QLatin1String("secret")].toObject()).toJson(QJsonDocument::Compact);
+        if (ok[QLatin1String("changed")].toBool()) {
+            leaveAccount();
+            if (m_keyring)
+                keep(secret);
+            else
+                settled();
             return;
         }
-        const auto secret = QJsonDocument(ok[QLatin1String("secret")].toObject()).toJson(QJsonDocument::Compact);
-        m_secrets->write(secret, [this, finish, changed](SecretStore::Result r) {
-            if (r == SecretStore::Result::Ok) {
-                run(QStringLiteral("leaving"), {{QStringLiteral("on"), false}}, [finish](const QJsonObject &) { finish(); });
+        ++m_session;
+        m_refusing = false;
+        settled();
+        if (!m_keyring)
+            return;
+        // The keyring still has the key of the copy on this device, so that and what waits in it stay, whatever
+        // becomes of this.
+        m_secrets->write(secret, [this, of = m_session](SecretStore::Result r) {
+            if (of != m_session)
                 return;
-            }
-            if (!changed) {
-                // The keyring still has the key of the copy on this device, so that and what waits in it stay.
-                finish();
+            if (r == SecretStore::Result::Ok)
+                run(QStringLiteral("leaving"), {{QStringLiteral("on"), false}}, [](const QJsonObject &) {}); // an old one, if any
+            else
                 Q_EMIT trouble(i18n("You are signed in, but the keyring did not take the new sign-in. The app may ask for it again when it starts. Your changes stay on this device."));
-                return;
-            }
-            // The keyring refused, or gave no answer and may still take it: take it back, keep nothing on
-            // disk, and the status says so. The note makes the next start go on when this one cannot.
-            m_keyring = false;
-            run(QStringLiteral("leaving"), {{QStringLiteral("on"), true}}, [this, finish](const QJsonObject &) {
-                m_secrets->remove([this](SecretStore::Result gone) {
-                    if (gone != SecretStore::Result::Unavailable)
-                        run(QStringLiteral("leaving"), {{QStringLiteral("on"), false}}, [](const QJsonObject &) {});
-                });
-                run(QStringLiteral("memory_only"), {}, [this, finish](const QJsonObject &kept) {
-                    finish();
-                    complain(kept);
-                });
-            });
         });
     });
+}
+
+// A new account is in when the keyring has its secret and the note, which the engine wrote before anything else,
+// is gone. Until then nothing of it opens, and the next start signs it out: so nobody works in an account that is
+// taken back.
+void Backend::keep(const QByteArray &secret)
+{
+    m_secrets->write(secret, [this](SecretStore::Result r) {
+        if (r == SecretStore::Result::Ok)
+            finishArriving();
+        else // it refused, or gave no answer and may still take it
+            takeBack();
+    });
+}
+
+void Backend::finishArriving()
+{
+    run(QStringLiteral("leaving"), {{QStringLiteral("on"), false}}, [this](const QJsonObject &a) {
+        if (a.contains(QLatin1String("ok")))
+            settled();
+        else
+            block(failure(codeOf(a), i18n("Signing in is not finished, because the disk reports an error. Check the free space, then try again.")), [this] { finishArriving(); });
+    });
+}
+
+// The keyring did not say that it has the secret. Nothing goes on before it says that it has none.
+void Backend::takeBack()
+{
+    m_secrets->remove([this](SecretStore::Result gone) {
+        if (gone == SecretStore::Result::Unavailable)
+            block(failure(QStringLiteral("keyring"), i18n("Signing in is not finished: the keyring does not say whether it took the sign-in. Unlock it, then try again. If it stays like this, close the app and open it again.")), [this] { takeBack(); });
+        else
+            inMemory();
+    });
+}
+
+// Without the keyring nothing stays on the disk, and the status says so. When a copy does stay, the note does too,
+// and the next start deletes it.
+void Backend::inMemory()
+{
+    m_keyring = false;
+    run(QStringLiteral("memory_only"), {}, [this](const QJsonObject &kept) {
+        if (!kept.contains(QLatin1String("ok"))) {
+            settled();
+            complain(kept);
+            return;
+        }
+        run(QStringLiteral("leaving"), {{QStringLiteral("on"), false}}, [this](const QJsonObject &) { settled(); });
+    });
+}
+
+void Backend::settled()
+{
+    arrive();
+    sync();
 }
 
 void Backend::signOut()
@@ -319,20 +400,28 @@ void Backend::signOut()
     m_departing = true;
     run(QStringLiteral("leaving"), {{QStringLiteral("on"), true}}, [this](const QJsonObject &a) {
         m_departing = false;
-        if (a.contains(QLatin1String("ok")))
+        if (a.contains(QLatin1String("ok"))) {
             depart(true);
-        else
+        } else if (codeOf(a) == QLatin1String("unfinished")) {
+            leaveAccount();
+            block(a);
+        } else {
             complain(a);
+        }
     });
 }
 
-// Leaves the account: the window first, then the server's session and the copy, then the keyring.
+// Leaves the account: the window first, then the copy and the server's session, then the keyring.
 void Backend::depart(bool real)
 {
     const bool demo = m_status[QStringLiteral("demo")].toBool();
     leaveAccount();
     run(QStringLiteral("signout"), {}, [this, real, demo](const QJsonObject &a) {
-        if (!a.contains(QLatin1String("ok"))) { // the copy is still there; the note stays, so the next start goes on
+        if (codeOf(a) == QLatin1String("unfinished")) { // the note stays, and the next start goes on
+            block(a);
+            return;
+        }
+        if (!a.contains(QLatin1String("ok"))) { // nothing was lost, and the engine has the account open as before
             arrive();
             complain(a);
             return;

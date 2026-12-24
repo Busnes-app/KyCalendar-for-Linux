@@ -331,10 +331,8 @@ func signedIn(t *testing.T, dir string, key []byte) *Engine {
 	e.now = func() time.Time { return testNow }
 	e.dir = dir
 	e.session = &Session{Origin: "https://cal.example", UserID: "u1", Username: "sam", Cookie: "c", CSRF: "x"}
-	e.key = key
-	if err := e.attach(true, true); err != nil {
-		t.Fatal(err)
-	}
+	call[any](t, e, "resume", obj{"secret": Secret{Session: e.session, StoreKey: key}})
+	e.asking = false
 	return e
 }
 
