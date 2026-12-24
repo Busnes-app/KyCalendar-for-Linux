@@ -29,7 +29,7 @@ func TestStoreIsSealedAndBound(t *testing.T) {
 	st := newState()
 	st.Origin, st.UserID = origin, "u1"
 	st.Username, st.Events = "sam", []Event{{UID: "1", CalendarID: "c", Title: "MARKER"}}
-	if err := s.save(st); err != nil {
+	if _, err := s.save(st); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(s.path)
@@ -63,7 +63,7 @@ func TestStoreIsSealedAndBound(t *testing.T) {
 	if _, err := openStore(dir, origin, "u1", key[:16]); err == nil {
 		t.Fatal("a short key was taken")
 	}
-	if err := s.remove(); err != nil {
+	if _, err := removeFile(s.path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(s.path); !os.IsNotExist(err) {
@@ -84,7 +84,7 @@ func TestStoreNamesItsAccount(t *testing.T) {
 	}{{"https://cal.example", "u1", 1, true}, {"https://cal.example", "u2", 1, false}, {"https://other.example", "u1", 1, false}, {"https://cal.example", "u1", 2, false}} {
 		st := newState()
 		st.Origin, st.UserID, st.Version = c.origin, c.user, c.version
-		if err := s.save(st); err != nil {
+		if _, err := s.save(st); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.load(); (err == nil) != c.opens {
@@ -104,6 +104,11 @@ func TestStoreFolderIsPrivate(t *testing.T) {
 	_ = os.Chmod(wide, 0o777)
 	half := filepath.Join(wide, ".store-123")
 	_ = os.WriteFile(half, []byte("x"), 0o600)
+	taken, _, err := takeFolder(wide, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.release()
 	s, err := open(wide)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +134,7 @@ func TestStoreFolderIsPrivate(t *testing.T) {
 	// A link or a pipe in the copy's place is not followed and does not block.
 	st := newState()
 	st.Origin, st.UserID = "https://cal.example", "u1"
-	if err := s.save(st); err != nil {
+	if _, err := s.save(st); err != nil {
 		t.Fatal(err)
 	}
 	elsewhere := filepath.Join(base, "elsewhere")
@@ -140,7 +145,7 @@ func TestStoreFolderIsPrivate(t *testing.T) {
 	if _, err := s.load(); err == nil {
 		t.Error("a link was followed")
 	}
-	if err := s.save(st); err != nil {
+	if _, err := s.save(st); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := os.Lstat(s.path); !info.Mode().IsRegular() {
@@ -163,13 +168,13 @@ func TestAFailedDeletionIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.remove(); err != nil {
+	if gone, err := removeFile(s.path); !gone || err != nil {
 		t.Errorf("nothing to delete: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(s.path, "in the way"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.remove(); err == nil {
+	if gone, err := removeFile(s.path); gone || err == nil {
 		t.Error("the file is still there and nobody was told")
 	}
 }
@@ -190,7 +195,7 @@ func TestASaveThatWouldNotOpenIsRefused(t *testing.T) {
 	}
 	st := newState()
 	st.Username = strings.Repeat("x", int(maxStore))
-	if s.save(st) == nil {
+	if placed, err := s.save(st); placed || err == nil {
 		t.Error("it was written")
 	}
 	// And such a file is not even read.
@@ -215,7 +220,7 @@ func TestAFolderOthersCanReplaceIsRefused(t *testing.T) {
 		}
 		mine := ownGroup
 		ownGroup = func(uint32) bool { return false }
-		_, _, err := lockFolder(filepath.Join(above, "x", "data"))
+		_, _, err := takeFolder(filepath.Join(above, "x", "data"), "")
 		ownGroup = mine
 		if (err == nil) != fine {
 			t.Errorf("%v above: %v", mode, err)
@@ -250,7 +255,7 @@ func TestAnUnreadableCopyIsPutAside(t *testing.T) {
 	if !slices.Equal(held, []string{"one", "two"}) {
 		t.Errorf("put aside: %v", held)
 	}
-	if err := s.removeAll(); err != nil || len(s.aside()) != 0 {
+	if gone, err := removeCopies(filepath.Dir(s.path), []string{filepath.Base(s.path)}, nil); !gone || err != nil || len(s.aside()) != 0 {
 		t.Errorf("signing out: %v, left %v", err, s.aside())
 	}
 }
