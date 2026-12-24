@@ -10,53 +10,92 @@ spec = importlib.util.spec_from_file_location("check_app", root / "scripts/check
 app = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(app)
-
-ids = json.loads((root / "packaging/app-id.json").read_text())
-names = {"krotri": "Krotri Calendar", "ky": "KyCalendar"}
+# Written out on purpose: these are permanent once an app is released.
+APPS = {"krotri": ("com.krotri.calendar", "com.krotri", "krotri.com", "krotri-calendar", "Krotri Calendar"),
+        "ky": ("com.kysecurity.calendar", "com.kysecurity", "kysecurity.com", "kycalendar", "KyCalendar")}
 
 
 def package(brand):
     """A right one, around a program that holds what a built one does."""
-    i, command = ids[brand], app.PROGRAMS[brand]
-    top, vendor, short = i.split(".")
-    identity = json.dumps({"id": i, "vendor": f"{top}.{vendor}", "name": short, "domain": f"{vendor}.{top}", "program": command, "product": names[brand]}, separators=(",", ":"))
-    return {
-        "refs": [f"app/{i}/x86_64/stable"], "exported": ["/export", f"/export/share/applications/{i}.desktop"],
-        "entry": f"[Desktop Entry]\nName={names[brand]}\nExec={command}\n", "programs": [command],
-        "program": f"\0{i}\0KY-APP-IDENTITY{identity}\0KY-CORE-BRAND{{{brand}}}".encode(),
+    i, vendor, domain, command, name = APPS[brand]
+    identity = json.dumps({"id": i, "vendor": vendor, "name": "calendar", "domain": domain, "program": command, "product": name}, separators=(",", ":"))
+    tags = "\nbuild\t-tags=krotri" if brand == "krotri" else ""
+    return {"refs": [f"app/{i}/x86_64/stable"], "files": {
+        f"export/share/applications/{i}.desktop": f"[Desktop Entry]\nName={name}\nExec={command}\nIcon={i}\n".encode(),
+        f"export/share/dbus-1/services/{i}.service": f"[D-BUS Service]\nName={i}\nExec=/app/bin/{command}\n".encode(),
+        f"export/share/metainfo/{i}.metainfo.xml": f"<component>\n  <id>{i}</id>\n  <name>{name}</name>\n</component>\n".encode(),
+        f"files/bin/{command}": f"\0{i}\0KY-APP-IDENTITY{identity}\0KY-CORE-BRAND{{{brand}}}\nbuild\t-buildmode=c-archive{tags}\nbuild\t-trimpath=true\n".encode(),
+        "files/lib/libqt6keychain.so.1": b"\x7fELF",
         "metadata": f"[Application]\nname={i}\nruntime=org.kde.Platform/x86_64/6.11\nsdk=org.kde.Sdk/x86_64/6.11\ncommand={command}\n\n"
                     "[Context]\nshared=ipc;network;\nsockets=fallback-x11;wayland;\ndevices=dri;\nfilesystems=xdg-config/kdeglobals:ro;\n\n"
                     "[Session Bus Policy]\ncom.canonical.AppMenu.Registrar=talk\norg.kde.kconfig.notify=talk\norg.kde.KGlobalSettings=talk\norg.freedesktop.secrets=talk\n\n"
-                    f"[Extension {i}.Debug]\ndirectory=lib/debug\n\n[Build]\nbuilt-extensions={i}.Debug;\n",
-    }
+                    f"[Extension {i}.Debug]\ndirectory=lib/debug\nautodelete=true\nno-autodownload=true\n\n[Build]\nbuilt-extensions={i}.Debug;\n".encode(),
+    }}
 
 
 built, brand_built = Path(sys.argv[1]).read_bytes(), sys.argv[2]
 for brand, other in (("krotri", "ky"), ("ky", "krotri")):
     right, theirs = package(brand), package(other)
+    (i, _, _, command, name), (oi, _, _, ocommand, oname) = APPS[brand], APPS[other]
+    path = f"files/bin/{command}"
     if brand == brand_built:
-        right["program"] = built
+        right["files"][path] = built
     assert app.wrong(brand, **right) == [], app.wrong(brand, **right)
-    meta = right["metadata"]
-    for what, change in {
-        "the other app's program": {"program": theirs["program"]},
-        "both programs in one": {"program": right["program"] + theirs["program"]},
-        "the other core": {"program": right["program"].replace(f"KY-CORE-BRAND{{{brand}}}".encode(), f"KY-CORE-BRAND{{{other}}}".encode())},
-        "a program that names the other app": {"program": right["program"] + ids[other].encode("utf-16-le")},
-        "a program that says nothing": {"program": b"\x7fELF"},
-        "another program next to it": {"programs": right["programs"] + ["helper"]},
-        "the other ID": {"refs": theirs["refs"]},
-        "two apps": {"refs": right["refs"] + theirs["refs"]},
-        "the other name": {"entry": theirs["entry"]},
-        "the other app's files": {"exported": right["exported"] + theirs["exported"]},
-        "the other metadata": {"metadata": theirs["metadata"]},
-        "all files": {"metadata": meta.replace("filesystems=", "filesystems=host;")},
-        "a name on the bus": {"metadata": meta.replace("org.freedesktop.secrets=talk", "org.freedesktop.secrets=talk\norg.freedesktop.Flatpak=talk")},
-        "to own a name": {"metadata": meta.replace("org.freedesktop.secrets=talk", "org.freedesktop.secrets=own")},
-        "the system bus": {"metadata": meta + "\n[System Bus Policy]\norg.freedesktop.login1=talk\n"},
-        "an environment": {"metadata": meta + "\n[Environment]\nLD_PRELOAD=/x\n"},
-        "all devices": {"metadata": meta.replace("devices=dri;", "devices=all;")},
-        "no keyring": {"metadata": meta.replace("org.freedesktop.secrets=talk\n", "")},
-    }.items():
-        assert app.wrong(brand, **{**right, **change}), f"{brand}: let through with {what}"
+    code, theirs_code, meta = right["files"][path], theirs["files"][f"files/bin/{ocommand}"], right["files"]["metadata"]
+    launcher, bus = f"export/share/applications/{i}.desktop", f"export/share/dbus-1/services/{i}.service"
+
+    def with_file(p, content):
+        return {"files": {**right["files"], p: content}}
+
+    def edit(p, old, new):
+        old, new = old.encode(), new.encode()
+        assert old in right["files"][p], old
+        return with_file(p, right["files"][p].replace(old, new))
+
+    mode = "\nbuild\t-buildmode=c-archive"
+    # What is wrong, how, and the words that have to say so: a refusal for another reason proves nothing.
+    for what, change, says in [
+        ("the other app's program", with_file(path, theirs_code), "the program was built as"),
+        ("both programs in one", with_file(path, code + theirs_code), "the program was built as"),
+        ("the other product name", edit(path, f'"product":"{name}"', f'"product":"{oname}"'), "the program was built as"),
+        ("a program that says nothing", with_file(path, b"\x7fELF"), "the program was built as"),
+        ("the other core", edit(path, f"KY-CORE-BRAND{{{brand}}}", f"KY-CORE-BRAND{{{other}}}"), "its core was built for"),
+        ("a core that says it is for tests", edit(path, f"KY-CORE-BRAND{{{brand}}}", f"KY-CORE-BRAND{{{brand},test}}"), "its core was built for"),
+        ("a core with a tag for tests", edit(path, mode, f"{mode}\nbuild\t-tags={'krotri,' if brand == 'krotri' else ''}insecure"), "its core was built with"),
+        ("a core with the race detector", edit(path, mode, f"{mode}\nbuild\t-race=true"), "its core was built with"),
+        ("a core that does not say how", edit(path, mode, ""), "its core was built with"),
+        ("a program that says one ID and uses none", edit(path, f"\0{i}\0", "\0"), "folders it uses are its own"),
+        ("a program that names the other app", with_file(path, code + oi.encode("utf-16-le")), f"names {oi}"),
+        ("the same in plain letters", with_file(path, code + oi.encode()), f"names {oi}"),
+        ("a library that names it", with_file("files/lib/libother.so", oi.encode()), f"names {oi}"),
+        ("a folder of it", with_file(f"files/share/{oi}/x", b""), f"names {oi}"),
+        ("another program next to it", with_file("files/bin/helper", b""), "its programs"),
+        ("no program", {"files": {p: b for p, b in right["files"].items() if p != path}}, "its programs"),
+        ("the other ID", {"refs": theirs["refs"]}, "it installs"),
+        ("two apps", {"refs": right["refs"] + theirs["refs"]}, "it installs"),
+        ("another branch", {"refs": [f"app/{i}/x86_64/master"]}, "it installs"),
+        ("the other name", edit(launcher, f"Name={name}\n", f"Name={oname}\n"), "its launcher"),
+        ("a launcher for something else", edit(launcher, f"Exec={command}\n", "Exec=sh\n"), "its launcher"),
+        ("a bus service for something else", edit(bus, f"Exec=/app/bin/{command}\n", "Exec=sh\n"), "its D-Bus service"),
+        ("the other name in the shop", edit(f"export/share/metainfo/{i}.metainfo.xml", f"<name>{name}<", f"<name>{oname}<"), "its store entry"),
+        ("the other app's files", {"files": {**theirs["files"], **right["files"]}}, "files of another app"),
+        ("the other metadata", with_file("metadata", theirs["files"]["metadata"]), "the package is for"),
+        ("another command", edit("metadata", f"command={command}", "command=sh"), "the package is for"),
+        ("another runtime", edit("metadata", "Platform/x86_64/6.11", "Platform/x86_64/6.9"), "the package is for"),
+        ("all files", edit("metadata", "filesystems=", "filesystems=host;"), "Context filesystems"),
+        ("all devices", edit("metadata", "devices=dri;", "devices=all;"), "Context devices"),
+        ("a feature", edit("metadata", "devices=dri;", "devices=dri;\nfeatures=devel;"), "Context features"),
+        ("a name on the bus", edit("metadata", "org.freedesktop.secrets=talk", "org.freedesktop.secrets=talk\norg.freedesktop.Flatpak=talk"), "org.freedesktop.Flatpak"),
+        ("to own a name", edit("metadata", "org.freedesktop.secrets=talk", "org.freedesktop.secrets=own"), "org.freedesktop.secrets"),
+        ("no keyring", edit("metadata", "org.freedesktop.secrets=talk\n", ""), "org.freedesktop.secrets"),
+        ("the system bus", with_file("metadata", meta + b"\n[System Bus Policy]\norg.freedesktop.login1=talk\n"), "System Bus Policy org.freedesktop.login1"),
+        ("an environment", with_file("metadata", meta + b"\n[Environment]\nLD_PRELOAD=/x\n"), "Environment LD_PRELOAD"),
+        ("another extension", with_file("metadata", meta + b"\n[Extension org.other]\ndirectory=lib\n"), "Extension org.other"),
+        ("debug files somewhere else", edit("metadata", "directory=lib/debug", "directory=bin"), f"[Extension {i}.Debug]"),
+        ("a section that is there twice", with_file("metadata", meta + b"\n[Context]\nfilesystems=host;\n"), "cannot be read"),
+        ("a line that is there twice", edit("metadata", "devices=dri;", "devices=dri;\ndevices=all;"), "cannot be read"),
+        ("no metadata", with_file("metadata", b""), "the package is for"),
+    ]:
+        faults = app.wrong(brand, **{**right, **change})
+        assert any(says in f for f in faults), f"{brand}: let through or refused for another reason, {what}: {faults}"
 print("ok")

@@ -23,5 +23,5 @@ builder=(flatpak-builder)
 command -v flatpak-builder >/dev/null || builder=(flatpak run --filesystem="$root" --filesystem="$state" ${FLATPAK_USER_DIR:+--filesystem="$FLATPAK_USER_DIR" --env=FLATPAK_USER_DIR="$FLATPAK_USER_DIR"} org.flatpak.Builder)
 "${builder[@]}" --user --force-clean --disable-rofiles-fuse --state-dir="$state" --jobs=6 --repo="$work/repo" "$work/app" "$manifest"
 flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "$out" "$id" stable   # the manifest's default-branch; without it flatpak looks for "master"
-scripts/check-app.py "$brand" "$out"   # nobody gets one app under the other's ID or name
+scripts/check-app.py "$brand" "$out" || { rm -f "$out"; exit 1; }   # nobody gets one app under the other's ID or name
 sha256sum "$out"
