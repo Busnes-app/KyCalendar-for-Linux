@@ -1104,6 +1104,7 @@ private Q_SLOTS:
         QVERIFY(!find(QStringLiteral("page-calendar")) && !find(QStringLiteral("event-name")) && !find(QStringLiteral("nav-calendar")));
         QVERIFY(find(QStringLiteral("again-waiting")) && find(QStringLiteral("again-draft")) && find(QStringLiteral("again-memory")));
         QCOMPARE(status("pending").toInt(), 1);
+        QVERIFY2(!visible().contains(QStringLiteral("It is kept on this device")), qPrintable(visible())); // there is no keyring here
         for (const auto *reason : {"administrator", "disabled", "removed", "password was changed"}) // the server gives none
             QVERIFY2(!visible().contains(QLatin1String(reason), Qt::CaseInsensitive), reason);
         QCOMPARE(find(QStringLiteral("signin-user"))->property("text").toString(), QStringLiteral("User name: bruno"));
