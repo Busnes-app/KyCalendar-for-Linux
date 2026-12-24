@@ -188,21 +188,111 @@ void UnitTest::realServer()
         QTRY_VERIFY(b.ready());
         slow.hold = true;
         QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
-        QTRY_VERIFY(b.status()[QStringLiteral("memory_only")].toBool());
+        // Nobody is in before it is known what the keyring has, however often it is asked.
+        for (int i = 0; i < 2; ++i) {
+            QTRY_VERIFY(!b.blocked().isEmpty());
+            QVERIFY(b.ready() && !b.status()[QStringLiteral("signed_in")].toBool());
+            QVERIFY(QDir(data).exists(QStringLiteral("leaving")));
+            b.retry();
+            QVERIFY(b.blocked().isEmpty() && !b.ready());
+        }
         slow.release();
-        QTRY_COMPARE(slow.begun.last(), SecretStore::What::Read); // looked again after the removal
+        QTRY_VERIFY(b.status()[QStringLiteral("memory_only")].toBool());
+        QCOMPARE(b.blocked(), QString());
+        QCOMPARE(slow.begun.last(), SecretStore::What::Read); // looked again after the removal
         QVERIFY(slow.kept.isEmpty());
         QCOMPARE(slow.most, 1);
+        QVERIFY(QDir(data).isEmpty());
         QTRY_VERIFY(!b.syncing());
         b.signOut();
         QTRY_VERIFY(b.ready() && !b.status()[QStringLiteral("signed_in")].toBool());
     }
     {
-        // What the late removal could not write down is settled by the next start.
+        // Killed before the keyring had the secret, and just as after it let go of one: the note is there, the
+        // secret is not. The next start takes away what had arrived.
+        FakeKeyring dead(nullptr, 60000);
+        {
+            Backend b(data, &dead, &settings);
+            js.newQObject(&b);
+            QJSEngine::setObjectOwnership(&b, QJSEngine::CppOwnership);
+            b.start();
+            QTRY_VERIFY(b.ready());
+            dead.hold = true;
+            QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+            QTRY_COMPARE(dead.begun.last(), SecretStore::What::Write);
+            QVERIFY(!QDir(data).isEmpty() && !b.ready());
+        }
         Backend b(data, &keyring, &settings);
         b.start();
+        QTRY_VERIFY(b.ready() && QDir(data).isEmpty());
+        QVERIFY(!b.status()[QStringLiteral("signed_in")].toBool());
+    }
+    const auto writes = [&](bool on) { return QFile::setPermissions(data, on ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner : QFile::ReadOwner | QFile::ExeOwner); };
+    for (const bool killed : {true, false}) {
+        // The keyring has the secret, and the note does not go. Nobody works in an account that the next start
+        // may sign out.
+        Backend b(data, &keyring, &settings);
+        js.newQObject(&b);
+        QJSEngine::setObjectOwnership(&b, QJSEngine::CppOwnership);
+        b.start();
         QTRY_VERIFY(b.ready());
-        QTRY_VERIFY(QDir(data).isEmpty());
+        QVERIFY(!b.status()[QStringLiteral("signed_in")].toBool() && keyring.kept.isEmpty() && QDir(data).isEmpty());
+        keyring.hold = true;
+        QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+        QTRY_COMPARE(keyring.begun.last(), SecretStore::What::Write);
+        QVERIFY(writes(false));
+        keyring.release();
+        QTRY_VERIFY(!b.blocked().isEmpty());
+        QVERIFY(!keyring.kept.isEmpty() && !b.status()[QStringLiteral("signed_in")].toBool());
+        QVERIFY(writes(true));
+        if (killed) {
+            Backend next(data, &keyring, &settings);
+            next.start();
+            QTRY_VERIFY(next.ready() && keyring.kept.isEmpty() && QDir(data).isEmpty());
+            QVERIFY(!next.status()[QStringLiteral("signed_in")].toBool());
+            continue;
+        }
+        b.retry();
+        QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
+        QVERIFY(b.blocked().isEmpty() && !b.status()[QStringLiteral("memory_only")].toBool() && !QDir(data).exists(QStringLiteral("leaving")));
+        QTRY_VERIFY(!b.syncing());
+        // Signed in again, and out before the keyring has the new secret: its answer opens nothing.
+        keyring.hold = true;
+        QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+        QSignalSpy trouble(&b, &Backend::trouble);
+        b.signOut();
+        QTRY_VERIFY(!b.ready());
+        QTest::qWait(300);
+        keyring.release();
+        QTRY_VERIFY(b.ready());
+        QVERIFY(keyring.kept.isEmpty() && QDir(data).isEmpty() && !b.status()[QStringLiteral("signed_in")].toBool());
+        QCOMPARE(trouble.size(), 0);
+        // The server ends the session, and the disk takes no word of it: the keyring does.
+        QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+        QTRY_VERIFY(!b.syncing() && b.status()[QStringLiteral("calendars")].toList().size() > 0);
+        QVERIFY(server.firstPassword(QStringLiteral("reset-password"), QStringLiteral("sam")));
+        const auto permit = QDir(data).entryInfoList({QStringLiteral("*.ok")});
+        QCOMPARE(permit.size(), 1);
+        QVERIFY(QFile::setPermissions(permit[0].filePath(), QFile::ReadOwner));
+        QVERIFY(writes(false));
+        b.sync();
+        QTRY_VERIFY(b.status()[QStringLiteral("expired")].toBool());
+        QTRY_VERIFY(keyring.kept.contains("\"ended\":true"));
+        QVERIFY(writes(true));
+        Backend next(data, &keyring, &settings);
+        bool shown = false;
+        connect(&next, &Backend::statusChanged, &next, [&] { shown = shown || (next.status()[QStringLiteral("signed_in")].toBool() && !next.status()[QStringLiteral("expired")].toBool()); });
+        next.start();
+        QTRY_VERIFY(next.ready() && next.status()[QStringLiteral("expired")].toBool());
+        QVERIFY(!shown);
+        // Signing in again puts a secret without that in its place.
+        js.newQObject(&next);
+        QJSEngine::setObjectOwnership(&next, QJSEngine::CppOwnership);
+        QVERIFY(signIn(next, "First-Pass-Phrase-1", "Second-Pass-Phrase-2"));
+        QCOMPARE(code(), QString());
+        QTRY_VERIFY(!keyring.kept.contains("ended") && !next.syncing() && !next.status()[QStringLiteral("expired")].toBool());
+        next.signOut();
+        QTRY_VERIFY(next.ready() && !next.status()[QStringLiteral("signed_in")].toBool() && QDir(data).isEmpty());
     }
     for (const bool readable : {false, true}) {
         // No keyring, or one that refuses to write: signed in, nothing on disk, and it says so.

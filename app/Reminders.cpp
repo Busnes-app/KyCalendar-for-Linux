@@ -34,10 +34,17 @@ Reminders::Reminders(Backend *backend, QObject *parent)
     connect(&m_timer, &QTimer::timeout, this, &Reminders::check);
     m_timer.start(30 * 1000);
     connect(backend, &Backend::accountChanged, this, &Reminders::clear);
-    connect(backend, &Backend::statusChanged, this, [this] { // an ended session closes the account
-        const bool open = !m_backend->status()[QStringLiteral("expired")].toBool();
-        if (std::exchange(m_open, open) && !open)
+    // An ended session closes the account. What is still on the desktop from before a restart goes too.
+    connect(backend, &Backend::statusChanged, this, [this] {
+        if (!m_backend->ready())
+            return;
+        const bool now = open();
+        if (std::exchange(m_open, now) != now && !now)
             clear();
+    });
+    connect(backend, &Backend::settingChanged, this, [this](const QString &key) {
+        if (key == QLatin1String("reminders/details") && !m_backend->setting(key, false).toBool())
+            clear(); // those on the desktop still name what they are about
     });
     QDBusConnection::sessionBus().connect(kService, kPath, kInterface, QStringLiteral("ActionInvoked"), this, SLOT(invoked(QString, QString, QVariantList)));
 }
@@ -89,12 +96,20 @@ QString Reminders::discreet(const QVariantMap &alert, const QDateTime &now)
     return task ? i18np("Task due in one day", "Task due in %1 days", days) : i18np("Event in one day", "Event in %1 days", days);
 }
 
+bool Reminders::open() const
+{
+    const auto status = m_backend->status();
+    return m_backend->ready() && m_backend->blocked().isEmpty() && status[QStringLiteral("signed_in")].toBool() && !status[QStringLiteral("expired")].toBool();
+}
+
 void Reminders::check()
 {
-    if (!m_backend->status()[QStringLiteral("signed_in")].toBool())
+    if (!open())
         return; // also while signing out, when the engine may still know the account
     const int lead = m_backend->setting(QStringLiteral("reminders/lead"), 10).toInt();
-    m_backend->run(QStringLiteral("reminders"), {{QStringLiteral("lead"), lead}}, [this](const QJsonObject &a) {
+    m_backend->run(QStringLiteral("reminders"), {{QStringLiteral("lead"), lead}}, [this, of = m_time](const QJsonObject &a) {
+        if (of != m_time || !open())
+            return;
         const auto alerts = a[QLatin1String("ok")].toArray();
         for (const auto &v : alerts) {
             const auto alert = v.toObject().toVariantMap();

@@ -10,7 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
-	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,16 +30,21 @@ type Engine struct {
 	signIn SignIn
 
 	dir     string
-	held    *os.File // this process's lock on dir
+	folder  *folder // dir, taken for this process
 	viewer  *time.Location
 	state   *State // nil while signed out
 	session *Session
-	store   *store // nil: the session is kept in memory only
+	former  []string // lines for the note: sessions of this account before this one, which the keyring may still hold
+	store   *store   // nil: the session is kept in memory only
 	key     []byte
 	demo    *demo
 	expired bool // the server ended the session: nothing opens before the next sign-in
+	asking  bool // a kept session without the permission to open: the server is asked first
+	lost    bool // that the session ended could not be written down
+	leaving bool // the note says that this account is being left, or has not arrived yet
 	offline bool
-	saveErr bool
+	saveErr bool                // the last change is not on the disk
+	unsure  bool                // it is there, and the disk reported an error: nothing more is written before a check
 	extra   map[string]Month    // months outside the window, kept in memory only
 	own     map[version]version // what this device's own changes made of each version
 	sending int64               // the queued change on the wire, 0 for none
@@ -135,21 +140,26 @@ func init() {
 		"problem.dismiss":    method((*Engine).dismissProblem),
 		"unclear.answer":     method((*Engine).answerUnclear),
 		"aside.seen":         method((*Engine).seeAside),
-		"leaving":            method((*Engine).leaving),
+		"leaving":            method((*Engine).setLeaving),
+		"refusal":            method((*Engine).refusal),
 		"reminders":          method((*Engine).reminders),
 	}
 }
 
 func (e *Engine) start(p struct {
 	Dir  string `json:"dir"`
+	Lock string `json:"lock"` // a file of this app outside dir, in a place that stays
 	Zone string `json:"zone"`
 }) (any, error) {
-	if err := e.take(p.Dir); err != nil {
+	if err := e.take(p.Dir, p.Lock); err != nil {
 		return nil, err
 	}
 	free := e.quiet()
 	e.mu.Lock()
 	e.reset() // a start knows no account
+	if e.folder != nil {
+		_, e.leaving, _ = readLeaving(e.dir)
+	}
 	e.mu.Unlock()
 	free()
 	if _, err := e.setZone(zoneParam{p.Zone}); err != nil {
@@ -160,30 +170,30 @@ func (e *Engine) start(p struct {
 
 // take makes dir this process's own before anything in it is read. Two copies of the app would undo each
 // other's work.
-func (e *Engine) take(dir string) error {
+func (e *Engine) take(dir, beside string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if dir == "" || e.held != nil && dir == e.dir {
+	if dir == "" || e.folder != nil && dir == e.dir && e.folder.inPlace() == nil {
 		e.dir = dir
 		return nil
 	}
-	held, busy, err := lockFolder(dir)
+	e.release()
+	f, busy, err := takeFolder(dir, beside)
 	if busy {
 		return fail("running", "The app is already open on this device. Go to its window, or close it first.")
 	}
 	if err != nil {
 		return fail("folder", "The app's folder cannot be used safely: it is not there, or others may write to it or to a folder above it. Nothing was opened.")
 	}
-	e.release()
-	e.dir, e.held = dir, held
+	e.dir, e.folder = dir, f
 	return nil
 }
 
 // release gives the folder up. The caller holds mu.
 func (e *Engine) release() {
-	if e.held != nil {
-		e.held.Close()
-		e.held = nil
+	if e.folder != nil {
+		e.folder.release()
+		e.folder = nil
 	}
 }
 
@@ -207,12 +217,15 @@ type Status struct {
 	SignedIn    bool           `json:"signed_in"`
 	Demo        bool           `json:"demo"`
 	Hosted      bool           `json:"hosted"`
-	Expired     bool           `json:"expired"`
+	Expired     bool           `json:"expired"`     // closed: nothing of the account is shown
+	Unconfirmed bool           `json:"unconfirmed"` // closed until the server has been asked
+	Lost        bool           `json:"lost"`        // the end of the session is not on the disk
 	Offline     bool           `json:"offline"`
 	MemoryOnly  bool           `json:"memory_only"`
 	SaveFailed  bool           `json:"save_failed"`
-	Aside       int            `json:"aside"`   // copies that did not open, put aside and not yet told of
-	Leaving     bool           `json:"leaving"` // a sign-out has not finished
+	SaveUnsure  bool           `json:"save_unsure"` // saved, and the disk reported an error
+	Aside       int            `json:"aside"`       // copies that did not open, put aside and not yet told of
+	Leaving     bool           `json:"leaving"`     // a sign-out, or a sign-in, has not finished
 	Scheduling  bool           `json:"scheduling"`
 	Origin      string         `json:"origin"`
 	Username    string         `json:"username"`
@@ -228,13 +241,14 @@ type Status struct {
 	Unclear     []Unclear      `json:"unclear"`
 }
 
-// Unclear is a new item of which nobody knows whether the server stored it, and the item there that may
-// be it, if one was seen.
+// Unclear is a new item of which nobody knows whether the server stored it, and what is there that may be it.
 type Unclear struct {
-	ID    int64  `json:"id"`
-	Kind  string `json:"kind"`
-	Title string `json:"title"`
-	Like  *Alike `json:"like,omitempty"`
+	ID     int64   `json:"id"`
+	Kind   string  `json:"kind"`
+	Title  string  `json:"title"`
+	Start  string  `json:"start,omitempty"`
+	Like   []Alike `json:"like"`
+	Hidden bool    `json:"hidden"` // there is a new entry nobody can read
 }
 
 type CalendarView struct {
@@ -253,18 +267,19 @@ func (e *Engine) status() Status {
 
 func (e *Engine) statusLocked() Status {
 	s := Status{Hosted: hosted, Zone: e.viewer.String(), Calendars: []CalendarView{}, Problems: []Problem{}, Unclear: []Unclear{}}
-	s.Leaving = e.dir != "" && isLeaving(e.dir)
+	s.Leaving = e.leaving
 	st := e.state
 	if st == nil {
 		return s
 	}
-	s.SignedIn, s.Demo, s.Expired, s.Offline = true, e.demo != nil, e.expired, e.offline
-	s.MemoryOnly, s.SaveFailed = e.demo == nil && e.store == nil, e.saveErr
+	s.SignedIn, s.Demo, s.Expired, s.Offline = true, e.demo != nil, e.closed(), e.offline
+	s.Unconfirmed, s.Lost = e.asking && !e.expired, e.expired && e.lost
+	s.MemoryOnly, s.SaveFailed, s.SaveUnsure = e.demo == nil && e.store == nil, e.saveErr, e.unsure
 	s.Origin, s.Username, s.Pending = st.Origin, st.Username, len(st.Outbox)
 	if e.store != nil {
 		s.Aside = max(0, len(e.store.aside())-st.AsideSeen)
 	}
-	if e.expired { // who may sign in again and how much waits, and nothing of what is in the calendar
+	if e.closed() { // who may sign in again and how much waits, and nothing of what is in the calendar
 		s.Pending += len(st.Problems)
 		return s
 	}
@@ -282,9 +297,11 @@ func (e *Engine) statusLocked() Status {
 	s.Problems = append(s.Problems, st.Problems...)
 	for _, op := range st.Outbox {
 		if op.Ask != nil {
-			u := Unclear{ID: op.ID, Kind: op.Kind, Title: op.Title}
-			if len(op.Ask.Like) > 0 {
-				u.Like = &op.Ask.Like[0]
+			u := Unclear{ID: op.ID, Kind: op.Kind, Title: op.Title, Like: append([]Alike{}, op.Ask.Like...), Hidden: op.Ask.Hidden}
+			if op.Fields != nil {
+				u.Start = op.Fields.Start
+			} else if op.Task != nil && op.Task.Due != nil {
+				u.Start = *op.Task.Due
 			}
 			s.Unclear = append(s.Unclear, u)
 		}
@@ -301,6 +318,8 @@ func (e *Engine) statusLocked() Status {
 type Secret struct {
 	Session  *Session `json:"session"`
 	StoreKey []byte   `json:"store_key"`
+	// Ended: the server ended the session, and the disk could not keep that.
+	Ended bool `json:"ended,omitempty"`
 }
 
 // doSignIn signs in and answers the secret to keep. persist is false when there is no Secret
@@ -326,40 +345,219 @@ func (e *Engine) doSignIn(p struct {
 		return nil, errSignedOut
 	}
 	same := e.demo == nil && e.state != nil && e.state.Origin == s.Origin && e.state.UserID == s.UserID
-	if !same && e.demo == nil && e.state != nil && len(e.state.Outbox)+len(e.state.Problems) > 0 {
-		go e.logOut(*s)
-		return nil, fail("unsent", "This is another account than the one before, which has changes that have not been sent. Nothing was changed. Sign out first if those changes may go.")
-	}
-	if !same && e.store != nil {
-		if err := e.store.remove(); err != nil {
-			go e.logOut(*s)
-			return nil, fail("store", "The offline copy of the last account could not be deleted, so nobody else was signed in.")
-		}
-	}
-	if !same && e.session != nil && !e.expired {
-		go e.logOut(*e.session)
-	}
 	if !same {
-		e.reset()
-		e.key = newStoreKey()
-	}
-	before, ended, offline := e.session, e.expired, e.offline
-	e.session, e.expired, e.offline = s, false, false
-	if err := e.attach(p.Persist, false); err != nil {
-		if same { // what waits to be sent stays, here and on the disk
-			e.session, e.expired, e.offline = before, ended, offline
-		} else {
-			e.reset()
+		if err := e.exchange(s, p.Persist); err != nil {
+			go e.logOut(*s)
+			return nil, err
 		}
+	} else if err := e.again(s); err != nil {
 		go e.logOut(*s)
 		return nil, err
-	}
-	if same && before != nil && before.Cookie != s.Cookie && !ended {
-		go e.logOut(*before)
 	}
 	// A copy: signing out wipes the engine's own key while this answer may still be on its way.
 	kept := *s
 	return map[string]any{"changed": !same, "secret": Secret{Session: &kept, StoreKey: slices.Clone(e.key)}}, nil
+}
+
+// again gives the account that is open a new session. What waits to be sent stays, here and on the disk,
+// whatever fails. The caller holds mu.
+func (e *Engine) again(s *Session) error {
+	if e.store != nil && e.store.here() != nil {
+		return errNoCopy
+	}
+	before, over := e.session, e.closed()
+	if before != nil && before.Cookie != s.Cookie {
+		e.former = append(e.former, nameOf(before))
+	}
+	e.session, e.expired, e.asking, e.lost, e.offline = s, false, false, false, false
+	e.state.Ended, e.state.Good, e.state.Username, e.state.Email = false, e.now(), s.Username, s.Email
+	e.seen = e.now()
+	e.confirm()
+	if before != nil && before.Cookie != s.Cookie && !over {
+		go e.logOut(*before)
+	}
+	return nil
+}
+
+var errNoCopy = fail("store", "The offline copy could not be opened.")
+
+// exchange puts another account in the place of the one before, if any. Everything of the new one is on the
+// disk before the old one is touched; when anything refuses, the old one is as it was. The new one is named in
+// the note as not arrived: "leaving" with on=false ends that, when the keyring has its secret. The caller
+// holds mu.
+func (e *Engine) exchange(s *Session, persist bool) error {
+	real := e.demo == nil && e.state != nil
+	if real {
+		unseen := e.store != nil && len(e.store.aside()) > e.state.AsideSeen
+		if len(e.state.Outbox)+len(e.state.Problems) > 0 || unseen {
+			return fail("unsent", "This is another account than the one before, which has changes that have not been sent. Nothing was changed. Sign out first if those changes may go.")
+		}
+	}
+	key, next := newStoreKey(), newState()
+	next.Origin, next.UserID, next.Username, next.Email, next.Good = s.Origin, s.UserID, s.Username, s.Email, e.now()
+	var st *store
+	if persist && e.dir != "" {
+		if err := e.arrive(s, key, next, &st); err != nil {
+			return err
+		}
+	} else if e.store != nil {
+		if err := e.dropCopies(nil); err != nil {
+			return err
+		}
+	}
+	if real && !e.expired {
+		go e.logOut(*e.session)
+	}
+	e.reset()
+	e.session, e.key, e.store, e.state, e.seen = s, key, st, next, e.now()
+	e.confirm()
+	return nil
+}
+
+// arrive writes the new account's note and copy, and then removes the old one's.
+func (e *Engine) arrive(s *Session, key []byte, next *State, out **store) error {
+	unsaved := fail("not_saved", "This device cannot save right now, so nobody was signed in. Check the free space, then try again.")
+	before, _, _ := readLeaving(e.dir)
+	// The note first: whatever of the new account is on the disk after a kill goes at the next start.
+	arriving := append(slices.Clone(before), nameOf(s)+arrivingMark)
+	if placed, err := e.note(arriving); err != nil {
+		if placed {
+			_, _ = e.note(before)
+		}
+		return unsaved
+	}
+	st, err := e.openStore(s, key)
+	if err == nil {
+		// A copy of the same person's whose key is gone is put aside, not written over.
+		if _, err = e.load(st); err != nil {
+			_, _ = e.note(before)
+			return err
+		}
+		_, err = st.save(next)
+	}
+	if err != nil {
+		e.undo(st, before)
+		return unsaved
+	}
+	if e.store != nil {
+		if err := e.dropCopies(arriving); err != nil {
+			if e.state != nil { // otherwise the next start does it, by the note
+				e.undo(st, before)
+			}
+			return err
+		}
+	}
+	*out = st
+	return nil
+}
+
+// undo takes back the copy of an account that did not arrive. When the disk refuses, the note still names it,
+// and the next start deletes it.
+func (e *Engine) undo(st *store, before []string) {
+	if st != nil {
+		if gone, err := e.drop(nil, []string{filepath.Base(st.path)}); !gone || err != nil {
+			return
+		}
+	}
+	_, _ = e.note(before)
+}
+
+// names are the lines for the note about the present account: its session, and those the keyring may still have in
+// its place, because it did not say that it took the newest. The caller holds mu.
+func (e *Engine) names() []string { return append(slices.Clone(e.former), nameOf(e.session)) }
+
+// dropCopies deletes the present account's copies, after its note, which goes with the lines of keep. When
+// one of them stays, the account does too, and the note is taken back. The caller holds mu.
+func (e *Engine) dropCopies(keep []string) error {
+	lines := append(slices.Clone(keep), e.names()...)
+	if err := e.noteLeaving(lines, keep); err != nil {
+		return err
+	}
+	if gone, _ := e.drop([]string{filepath.Base(e.store.path)}, nil); gone {
+		return nil // when the disk brings something back, the note is still there
+	}
+	if _, err := e.note(keep); err == nil {
+		return fail("store", "A copy on this device could not be deleted, so you are still signed in here. What waits to be sent is still there.")
+	}
+	return e.halfLeft()
+}
+
+// drop is removeCopies, if this is still the folder that was taken. The caller holds mu.
+func (e *Engine) drop(left, arriving []string) (gone bool, err error) {
+	if e.folder != nil {
+		if err := e.folder.inPlace(); err != nil {
+			return false, err
+		}
+	}
+	return removeCopies(e.dir, left, arriving)
+}
+
+// noteLeaving writes the note with the present account in it. When that fails, the note is as it was, and
+// nothing has changed. The caller holds mu.
+func (e *Engine) noteLeaving(lines, before []string) error {
+	if _, err := e.note(lines); err == nil {
+		return nil
+	}
+	if !e.noteSays(before) {
+		if _, err := e.note(before); err != nil {
+			return e.halfLeft()
+		}
+	}
+	return fail("not_saved", "This device could not write down that you are signing out, so nothing was changed. Check the free space, then try again.")
+}
+
+// noteSays reports whether the note has exactly these lines.
+func (e *Engine) noteSays(lines []string) bool {
+	now, there, known := readLeaving(e.dir)
+	return known && there == (len(lines) > 0) && slices.Equal(now, slices.Compact(slices.Sorted(slices.Values(lines))))
+}
+
+// halfLeft closes an account whose note is on the disk and does not go away: the next start signs it out, so
+// nobody may go on working in it. The caller holds mu.
+func (e *Engine) halfLeft() error {
+	e.reset()
+	return fail("unfinished", "Signing out did not finish, because the disk reports an error. Close the app and open it again: it goes on from there.")
+}
+
+// note writes the note, if this is still the folder that was taken. placed is as for replaceFile. The caller
+// holds mu.
+func (e *Engine) note(lines []string) (placed bool, err error) {
+	if e.folder != nil {
+		if err := e.folder.inPlace(); err != nil {
+			return false, err
+		}
+	}
+	placed, err = writeLeaving(e.dir, lines)
+	if placed {
+		e.leaving = len(lines) > 0
+	}
+	return placed, err
+}
+
+func (e *Engine) openStore(s *Session, key []byte) (*store, error) {
+	st, err := openStore(e.dir, s.Origin, s.UserID, key)
+	if err != nil {
+		return nil, err
+	}
+	st.in = e.folder
+	return st, st.here()
+}
+
+// load reads an account's copy. One that does not open is put aside: it may hold changes that were never sent,
+// so it is kept under another name, and the status says so. Nothing is written before that.
+func (e *Engine) load(st *store) (*State, error) {
+	loaded, err := st.loadPatiently()
+	switch {
+	case errors.Is(err, errNewer):
+		return nil, fail("newer", "A newer version of this app wrote the copy on this device. It was left as it is. Update the app, then open it again.")
+	case errors.Is(err, errStore):
+		if st.setAside(e.now()) != nil {
+			return nil, fail("store", "The copy on this device could not be read, and the disk reported an error when it was put aside. It was not deleted. Check the free space, then try again.")
+		}
+	case err != nil:
+		return nil, fail("store", "The copy on this device could not be read just now. It was left as it is. Try again.")
+	}
+	return loaded, nil
 }
 
 // checkServer looks at an address while it is being typed, before any password is.
@@ -373,42 +571,40 @@ func (e *Engine) checkServer(p struct {
 	return map[string]string{"origin": origin}, nil
 }
 
-// attach opens the account's store and loads its offline copy. resumed: with the session kept from before,
-// and not a new sign-in.
-func (e *Engine) attach(persist, resumed bool) error {
-	s := e.session
-	if persist && e.dir != "" {
-		st, err := openStore(e.dir, s.Origin, s.UserID, e.key)
-		if err != nil {
-			return fail("store", "The offline copy could not be opened.")
-		}
-		if e.state == nil {
-			loaded, err := st.loadPatiently()
-			if errors.Is(err, errStore) {
-				// Another key, or damage. The file may hold changes that were never sent, so it is kept
-				// under another name, and the status says so. Nothing is written before that.
-				if st.setAside(e.now()) != nil {
-					return fail("store", "The copy on this device could not be read, and it could not be put aside either. Nothing was changed. Check the free space, then try again.")
-				}
-			} else if err != nil {
-				return fail("store", "The copy on this device could not be read just now. Nothing was changed. Try again.")
-			}
-			e.state = loaded
-		}
-		e.store = st
+// goodFor is how long the server's last yes lets a copy open before the server is asked again.
+const goodFor = 30 * 24 * time.Hour
+
+// confirm writes down that the server just said yes to the session: the copy may open without asking it
+// again. The caller holds mu.
+func (e *Engine) confirm() {
+	e.asking = false
+	e.state.Good = e.now()
+	if e.save() == written && e.store != nil {
+		_ = e.store.allow() // without it the next start asks the server first
 	}
-	if e.state == nil {
-		e.state = newState()
+}
+
+// refuse closes the account because the server ended its session. That goes on the disk before anybody hears
+// of it: first the permission goes, which needs no space, and then the state says so. When neither works, the
+// keyring is the third way (refusal). The caller holds mu.
+func (e *Engine) refuse() {
+	kept := e.store == nil || e.store.forbid() == nil
+	if e.state != nil {
+		e.state.Ended = true
+		kept = e.save() == written || kept
 	}
-	if resumed {
-		e.expired = e.state.Ended // a refusal holds until somebody signs in, also after a restart
-	} else {
-		e.state.Ended = false
+	e.expired, e.asking, e.lost = true, false, !kept
+}
+
+// refusal is the secret for the keyring with the end of the session in it, while the disk cannot keep that.
+func (e *Engine) refusal(none) (any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.expired || !e.lost || e.session == nil {
+		return nil, fail("bad_request", "The request was not understood.")
 	}
-	e.state.Origin, e.state.UserID, e.state.Username, e.state.Email = s.Origin, s.UserID, s.Username, s.Email
-	e.seen = e.now()
-	e.save()
-	return nil
+	kept := *e.session
+	return Secret{Session: &kept, StoreKey: slices.Clone(e.key), Ended: true}, nil
 }
 
 func (e *Engine) resume(p struct {
@@ -426,20 +622,71 @@ func (e *Engine) resume(p struct {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reset()
-	e.session, e.key = s, slices.Clone(p.Secret.StoreKey)
-	if err := e.attach(true, true); err != nil {
-		e.reset()
+	lines, there, known := readLeaving(e.dir)
+	if e.leaving = slices.Contains(lines, nameOf(s)) || slices.Contains(lines, nameOf(s)+arrivingMark); e.leaving {
+		// This one was being left, or never arrived. It is not opened: the sign-out goes on.
+		e.session = s
+		return e.statusLocked(), nil
+	}
+	key := slices.Clone(p.Secret.StoreKey)
+	st, err := e.openStore(s, key)
+	if err != nil {
+		return nil, errNoCopy
+	}
+	loaded, err := e.load(st)
+	if err != nil {
 		return nil, err
 	}
+	if there && known {
+		_ = e.finish(filepath.Base(st.path))
+		e.leaving = false
+	}
+	e.session, e.key, e.store, e.state, e.seen = s, key, st, loaded, e.now()
+	if loaded == nil {
+		e.state = newState()
+	}
+	e.state.Origin, e.state.UserID, e.state.Username, e.state.Email = s.Origin, s.UserID, s.Username, s.Email
+	age := e.now().Sub(e.state.Good)
+	switch {
+	case e.state.Ended || p.Secret.Ended || there && !known: // a refusal holds until somebody signs in, also after a restart
+		e.refuse()
+	case !st.allowed() || age > goodFor || age < -24*time.Hour:
+		e.asking = true
+	}
+	if doing := e.state.Doing; len(doing) > 0 {
+		_ = e.change(func() {
+			e.state.Doing = nil
+			for _, what := range doing {
+				e.state.Problems = append(e.state.Problems, Problem{ID: e.state.id(), Kind: "calendar", Title: what, Unclear: true,
+					Message: "The app was closed before the server answered, so it is not known whether this was done. Look before you try again."})
+			}
+		})
+	}
 	return e.statusLocked(), nil
+}
+
+// finish ends what the note is about, except for the copy mine, which is the open account's. What another one left
+// and cannot be deleted now stays in the note, and is tried again at the next start. The caller holds mu.
+func (e *Engine) finish(mine string) error {
+	lines, _, _ := readLeaving(e.dir)
+	rest := slices.DeleteFunc(lines, func(line string) bool {
+		_, name, _ := strings.Cut(strings.TrimSuffix(line, arrivingMark), " ")
+		return name == mine
+	})
+	if gone, _ := e.drop(storesOf(rest)); gone {
+		rest = nil
+	}
+	_, err := e.note(rest)
+	return err
 }
 
 // reset forgets everything in memory, and closes the connections made for it. The caller holds mu.
 func (e *Engine) reset() {
 	clear(e.key)
 	e.left++
+	e.former = nil
 	e.state, e.session, e.store, e.key, e.demo, e.extra, e.own = nil, nil, nil, nil, nil, nil, nil
-	e.expired, e.offline, e.saveErr = false, false, false
+	e.expired, e.asking, e.lost, e.offline, e.saveErr, e.unsure = false, false, false, false, false, false
 	e.http.CloseIdleConnections()
 }
 
@@ -467,7 +714,8 @@ func (e *Engine) logOut(s Session) bool {
 	return err == nil || statusOf(err) == http.StatusUnauthorized
 }
 
-// signOut ends the server's session when it can be reached, then deletes the offline copy.
+// signOut deletes the offline copy, and only when that is done ends the server's session: until then the
+// person is as signed in as before. The note stays until the keyring has let go of the secret.
 func (e *Engine) signOut(none) (any, error) {
 	defer e.quiet()() // a running sync must not write the store back
 	e.mu.Lock()
@@ -475,33 +723,30 @@ func (e *Engine) signOut(none) (any, error) {
 	if e.session != nil {
 		s = *e.session
 	}
-	e.mu.Unlock()
-	ended := s.Cookie == "" || e.logOut(s)
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	var err error
 	if e.store != nil {
-		err = e.store.removeAll()
-	} else if e.state == nil && e.dir != "" && isLeaving(e.dir) { // a sign-out goes on after a restart
-		err = removeFiles(everyCopy(e.dir)...)
+		before, _, _ := readLeaving(e.dir)
+		err = e.dropCopies(slices.DeleteFunc(before, func(l string) bool { return slices.Contains(e.names(), l) }))
+	} else if e.state == nil && e.leaving && e.dir != "" { // a sign-out goes on after a restart
+		lines, _, _ := readLeaving(e.dir)
+		if gone, _ := e.drop(storesOf(lines)); !gone {
+			err = fail("unfinished", "The copy on this device could not be deleted, so signing out did not finish. The app tries again when it starts.")
+		}
 	}
+	if err == nil {
+		e.reset()
+	}
+	e.mu.Unlock()
 	if err != nil {
-		if e.state == nil {
-			return nil, fail("store", "The copy on this device could not be deleted, so signing out did not finish. The app tries again when it starts.")
-		}
-		// Still signed in, so work done from now on must not go at the next start.
-		e.expired = e.expired || ended
-		if e.dir != "" {
-			_ = setLeaving(e.dir, false)
-		}
-		return nil, fail("store", "The copy on this device could not be deleted, so you are still signed in here.")
+		return nil, err
 	}
-	e.reset()
+	ended := s.Cookie == "" || e.logOut(s)
 	return map[string]bool{"server_session_ended": ended}, nil
 }
 
-// leaving writes down that an account is being left, before anything of it is touched, or that this is over.
-func (e *Engine) leaving(p struct {
+// setLeaving writes down that the account is being left, before anything of it is touched, or that no account
+// is being left or arriving any more: the keyring has let go of the one, or has the other's secret.
+func (e *Engine) setLeaving(p struct {
 	On bool `json:"on"`
 }) (any, error) {
 	e.mu.Lock()
@@ -509,12 +754,22 @@ func (e *Engine) leaving(p struct {
 	if e.dir == "" {
 		return none{}, nil
 	}
-	if err := setLeaving(e.dir, p.On); err != nil && p.On {
-		return nil, fail("not_saved", "This device could not write down that you are signing out, so nothing was changed. Check the free space, then try again.")
-	} else if err != nil {
-		return nil, fail("store", "Signing out finished, but its note could not be deleted. The app may sign you out once more when it starts.")
+	if !p.On {
+		e.former = nil // the keyring has answered
+		mine := ""
+		if e.store != nil {
+			mine = filepath.Base(e.store.path)
+		}
+		if err := e.finish(mine); err != nil {
+			return nil, fail("store", "The disk reported an error, so it is not certain that the note about signing in or out is gone. The app looks again when it starts.")
+		}
+		return none{}, nil
 	}
-	return none{}, nil
+	if e.session == nil {
+		return none{}, nil
+	}
+	before, _, _ := readLeaving(e.dir)
+	return none{}, e.noteLeaving(append(slices.Clone(before), e.names()...), before)
 }
 
 // keepInMemory drops the offline copy but not the session: its key could not be kept safely.
@@ -522,40 +777,65 @@ func (e *Engine) keepInMemory(none) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.store != nil {
-		err := e.store.remove()
-		e.store, e.saveErr = nil, false // also when that failed: nothing more is written
-		if err != nil {
+		name := filepath.Base(e.store.path)
+		e.store, e.saveErr, e.unsure = nil, false, false // also when that fails: nothing more is written
+		if gone, _ := e.drop(nil, []string{name}); !gone {
 			return nil, fail("store", "This device has no working keyring, and an encrypted copy without its key could not be deleted.")
 		}
 	}
 	return e.statusLocked(), nil
 }
 
-// save writes the state down and reports whether it is on the disk, or meant to be in memory only.
-func (e *Engine) save() bool {
-	if e.store != nil {
-		e.saveErr = e.store.save(e.state) != nil
+// outcome is what became of writing the state down.
+type outcome int
+
+const (
+	notWritten outcome = iota // the disk has what it had before
+	inDoubt                   // the disk has the new state and reported an error: a power cut may take it back
+	written                   // the new state is on the disk, or meant to be in memory only
+)
+
+// save writes the state down. The caller holds mu.
+func (e *Engine) save() outcome {
+	if e.store == nil {
+		return written
 	}
-	return !e.saveErr
+	if e.unsure && e.store.check() != nil {
+		e.saveErr = true
+		return notWritten
+	}
+	placed, err := e.store.save(e.state)
+	e.saveErr, e.unsure = !placed, placed && err != nil
+	switch {
+	case err == nil:
+		return written
+	case placed:
+		return inDoubt
+	}
+	return notWritten
 }
 
 var errNotSaved = fail("not_saved", "This device could not save it, so nothing was changed. Check the free space, then try again.")
 
-// change makes a change to the state and answers nil once that is on the disk. Otherwise the state is
-// what it was, in memory as on the disk. The caller holds mu.
+// change makes a change to the state and answers nil once the disk has it; the status says when the disk
+// reported an error with that. Otherwise the state is what it was, in memory as on the disk. The caller holds
+// mu.
 func (e *Engine) change(f func()) error {
 	before := e.state.copy()
 	f()
-	if !e.save() {
+	if e.save() == notWritten {
 		e.state = before
 		return errNotSaved
 	}
 	return nil
 }
 
+// closed: nothing of the account is shown or changed. The caller holds mu.
+func (e *Engine) closed() bool { return e.expired || e.asking }
+
 // open reports why nothing of the account may be shown or changed. The caller holds mu.
 func (e *Engine) open() error {
-	if e.state == nil || e.expired {
+	if e.state == nil || e.closed() {
 		return errSignedOut
 	}
 	return nil
@@ -902,7 +1182,8 @@ func (e *Engine) deleteEvent(r eventRef) (any, error) {
 			return none{}, err
 		}
 	}
-	return none{}, e.queue(Op{Kind: "event.delete", Calendar: r.Calendar, UID: r.UID, ETag: ev.ETag, Scope: r.Scope, RID: r.RID, Title: ev.Title}, 0)
+	was := ev.fields(r.Scope, e.viewer) // where to look for it
+	return none{}, e.queue(Op{Kind: "event.delete", Calendar: r.Calendar, UID: r.UID, ETag: ev.ETag, Scope: r.Scope, RID: r.RID, Base: &was, Title: ev.Title}, 0)
 }
 
 func (e *Engine) rsvp(p struct {
@@ -989,11 +1270,13 @@ func (e *Engine) dismissProblem(p struct {
 	return e.statusLocked(), nil
 }
 
-// answerUnclear takes the person's word on a new item whose first try had no clear answer: the one on the
-// server is it, or it is not and this one is sent.
+// answerUnclear takes the person's word on a new item whose first try had no clear answer: it is saved, as uid
+// or somewhere this app cannot see, or it is not and is sent again. Seen are the items they were shown.
 func (e *Engine) answerUnclear(p struct {
-	ID   int64 `json:"id"`
-	Same bool  `json:"same"`
+	ID   int64    `json:"id"`
+	Same bool     `json:"same"`
+	UID  string   `json:"uid"`
+	Seen []string `json:"seen"`
 }) (any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1006,18 +1289,22 @@ func (e *Engine) answerUnclear(p struct {
 	}
 	op := e.state.Outbox[i]
 	like := op.Ask.Like
+	at := slices.IndexFunc(like, func(a Alike) bool { return a.UID == p.UID })
+	unseen := slices.ContainsFunc(like, func(a Alike) bool { return !slices.Contains(p.Seen, a.UID) })
 	var err error
 	switch {
-	case p.Same && len(like) > 0:
-		err = e.stored(op, like[0].saved)
-	case p.Same: // it is among the entries nobody can read, so later changes to it go back to the person
+	case p.Same && p.UID != "" && at < 0, !p.Same && unseen: // the list is another one by now
+		return nil, fail("look_again", "The server's list has changed meanwhile. Look again.")
+	case p.Same && at >= 0:
+		err = e.stored(op, like[at].saved)
+	case p.Same: // this app does not see which one it is, so later changes to it go back to the person
 		err = e.change(func() {
 			e.state.Outbox = slices.DeleteFunc(e.state.Outbox, func(o Op) bool {
 				if o.Calendar != op.Calendar || o.UID != op.UID {
 					return false
 				}
 				if o.ID != op.ID && !strings.HasSuffix(o.Kind, ".delete") {
-					e.state.Problems = append(e.state.Problems, e.problem(o, nil, fail("unreadable", "The server's copy of it cannot be read, so this later change was not sent.")))
+					e.state.Problems = append(e.state.Problems, e.problem(o, nil, fail("unreadable", "It is not known which entry on the server it belongs to, so this later change was not sent.")))
 				}
 				return true
 			})
@@ -1025,14 +1312,8 @@ func (e *Engine) answerUnclear(p struct {
 	default:
 		err = e.change(func() {
 			o := &e.state.Outbox[i]
-			if len(like) > 0 {
-				o.Known = append(slices.Clone(o.Known), like[0].UID)
-				like = like[1:]
-			}
-			o.Ask = &Ask{Like: like}
-			if len(like) == 0 {
-				o.Ask, o.Uncertain = nil, false
-			}
+			o.Known = append(slices.Clone(o.Known), p.Seen...)
+			o.Ask, o.Uncertain = nil, false
 		})
 	}
 	if err != nil {

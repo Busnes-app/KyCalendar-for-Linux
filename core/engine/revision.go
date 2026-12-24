@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
+	"time"
 )
 
 // version is one version of one item, as a page or an open form has seen it.
@@ -85,6 +87,41 @@ func clashTask(base *Task, edit *TaskFields, theirs *Task) bool {
 		}
 	}
 	return false
+}
+
+// in reports whether an event on the server has everything op changed.
+func (op *Op) in(there *Event, guests []string, viewer *time.Location) bool {
+	theirs, base := there.fields(op.Scope, viewer), *op.Base
+	if op.Scope == "this" {
+		theirs.Repeat, base.Repeat = Repeat{}, Repeat{}
+	}
+	want := merge(base, *op.Fields, theirs)
+	text := func(a, b string) bool {
+		clean := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+		return clean(a) == clean(b)
+	}
+	return text(want.Title, theirs.Title) && text(want.Location, theirs.Location) && text(want.Description, theirs.Description) &&
+		want.sameTimes(theirs) && want.Repeat.equal(theirs.Repeat) && (op.Attendees == nil || sameGuests(*op.Attendees, lower(guests)))
+}
+
+func lower(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, strings.ToLower(s))
+	}
+	return out
+}
+
+// in reports whether a task on the server has everything the edit changed.
+func (f *TaskFields) in(there *Task) bool {
+	var mine, theirs map[string]any
+	_, _ = json.Unmarshal(mustJSON(f), &mine), json.Unmarshal(mustJSON(there), &theirs)
+	for key, v := range mine {
+		if key != "zone" && !same(v, theirs[key]) {
+			return false
+		}
+	}
+	return true
 }
 
 // same compares two JSON values; an absent one equals an empty one.

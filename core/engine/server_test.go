@@ -145,6 +145,7 @@ func (s *server) device(t *testing.T, user string) *Engine {
 		in["new_password"] = password
 		call[any](t, e, "signin", in)
 	}
+	call[any](t, e, "leaving", obj{"on": false}) // the keyring has it
 	if st := call[Status](t, e, "sync", obj{}); st.Offline || st.Expired || st.LastSync == "" || len(st.Calendars) == 0 {
 		t.Fatalf("first sync: %+v", st)
 	}
@@ -213,12 +214,13 @@ func TestServerNextAccountSeesNothingOfTheLast(t *testing.T) {
 	synced(t, e)
 	call[any](t, e, "signout", obj{})
 	call[any](t, e, "signin", obj{"origin": s.origin, "username": "alex", "password": password, "persist": true})
+	call[any](t, e, "leaving", obj{"on": false})
 	synced(t, e)
 	if got := listed(t, e); len(got) != 1 || !has(got, dateIn(1)+" Alex's own") {
 		t.Errorf("alex sees %v", got)
 	}
 	nothingOfSam(t, e)
-	if files, _ := os.ReadDir(e.dir); len(files) != 1 {
+	if files := copies(t, e.dir); len(files) != 1 {
 		t.Errorf("%d offline copies are kept", len(files))
 	}
 }
@@ -307,10 +309,10 @@ func (c *cut) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestServerLostAnswerMakesNoDuplicate(t *testing.T) {
 	s := startServer(t)
 	for _, c := range []struct {
-		code         int
-		other, same  bool
-		listed, asks int // questions, one after the other, until the answer is "the same"
-	}{{0, false, true, 1, 1}, {502, false, true, 1, 1}, {502, true, true, 2, 1}, {502, true, false, 3, 2}, {0, true, true, 2, 1}} {
+		code        int
+		other, same bool
+		listed      int
+	}{{0, false, true, 1}, {502, false, true, 1}, {502, true, true, 2}, {502, true, false, 3}, {0, true, true, 2}} {
 		name := fmt.Sprintf("answer %d, other device %v, same %v", c.code, c.other, c.same)
 		e, b := s.device(t, "sam"), s.device(t, "sam")
 		now := time.Now()
@@ -344,13 +346,10 @@ func TestServerLostAnswerMakesNoDuplicate(t *testing.T) {
 		if count() != before || len(st.Unclear) != 1 || st.Pending != 2 {
 			t.Fatalf("%s: %d before, %d after, asks %+v, %d wait", name, before, count(), st.Unclear, st.Pending)
 		}
-		for i := 0; i < c.asks; i++ {
-			asked := e.status().Unclear
-			if len(asked) != 1 {
-				t.Fatalf("%s: question %d: %+v", name, i+1, asked)
-			}
-			call[any](t, e, "unclear.answer", obj{"id": asked[0].ID, "same": c.same})
+		if want := map[bool]int{false: 1, true: 2}[c.other]; len(st.Unclear[0].Like) != want {
+			t.Fatalf("%s: shows %+v", name, st.Unclear[0].Like)
 		}
+		sayOf(t, e, st.Unclear[0], c.same)
 		synced(t, e)
 		if got := count(); got != c.listed {
 			t.Errorf("%s: %d are there, want %d", name, got, c.listed)
@@ -385,16 +384,22 @@ func TestServerOfflineWorkSurvivesRestart(t *testing.T) {
 	}
 	s.start(t)
 	// The proxy in front was there and answered 502, so the event may have arrived: the app waits, looks, and
-	// sends it again because nothing like it is there.
+	// asks, although nothing like it is there.
 	if st := call[Status](t, again, "sync", obj{}); st.Pending != 1 {
 		t.Fatalf("sent again at once: %+v", st)
 	}
 	again.now = func() time.Time { return time.Now().Add(settleTime + time.Second) }
+	st := call[Status](t, again, "sync", obj{})
+	if len(st.Unclear) != 1 || len(st.Unclear[0].Like) != 0 || st.Pending != 1 {
+		t.Fatalf("not asked: %+v", st)
+	}
+	sayOf(t, again, st.Unclear[0], false)
 	synced(t, again)
 	if got := listed(t, again); len(got) != 1 {
 		t.Fatalf("after reconnecting: %v", got)
 	}
 	call[any](t, again, "signout", obj{})
+	call[any](t, again, "leaving", obj{"on": false})
 	if left, _ := os.ReadDir(e.dir); len(left) != 0 {
 		t.Fatalf("sign-out left %v", left)
 	}

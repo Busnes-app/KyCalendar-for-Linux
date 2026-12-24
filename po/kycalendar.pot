@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-23 13:36-0500\n"
+"POT-Creation-Date: 2026-12-23 15:18-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -26,8 +26,8 @@ msgstr ""
 #: app/Backend.cpp
 #, kde-format
 msgid ""
-"Signing out has not finished, because the keyring does not answer. The app "
-"tries again when it starts."
+"The last sign-in or sign-out has not finished, because the keyring does not "
+"answer. The app tries again when it starts."
 msgstr ""
 
 #: app/Backend.cpp
@@ -35,6 +35,21 @@ msgstr ""
 msgid ""
 "You are signed in, but the keyring did not take the new sign-in. The app may "
 "ask for it again when it starts. Your changes stay on this device."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signing in is not finished, because the disk reports an error. Check the "
+"free space, then try again."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signing in is not finished: the keyring does not say whether it took the "
+"sign-in. Unlock it, then try again. If it stays like this, close the app and "
+"open it again."
 msgstr ""
 
 #: app/Backend.cpp
@@ -215,7 +230,17 @@ msgid "Settings"
 msgstr ""
 
 #: app/qml/Again.qml
+msgid "Your server is asked first"
+msgstr ""
+
+#: app/qml/Again.qml
 msgid "Sign in again"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid ""
+"Before the copy on this device opens, your server must say once that you are "
+"still signed in. That needs a connection. Nothing was deleted."
 msgstr ""
 
 #: app/qml/Again.qml
@@ -223,9 +248,8 @@ msgid "Your session has ended. Your calendar opens again after you sign in."
 msgstr ""
 
 #: app/qml/Again.qml
-msgid "One change has not been sent yet. It is kept until you sign in."
-msgid_plural ""
-"%1 changes have not been sent yet. They are kept until you sign in."
+msgid "One change has not been sent yet. It is kept on this device."
+msgid_plural "%1 changes have not been sent yet. They are kept on this device."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -237,6 +261,14 @@ msgstr ""
 
 #: app/qml/Again.qml
 msgid "What you were writing opens again too."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Asking…"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Ask now"
 msgstr ""
 
 #: app/qml/Again.qml app/qml/SettingsPage.qml app/qml/SignOut.qml
@@ -723,7 +755,13 @@ msgstr ""
 #: app/qml/Notices.qml
 msgid ""
 "This device cannot save right now, so changes are refused. Check the free "
-"space. What was saved before is safe."
+"space. What was saved before is still there."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"Your last change is saved, but the disk reported an error with it. The app "
+"looks at the disk again before it saves anything else."
 msgstr ""
 
 #: app/qml/Notices.qml
@@ -774,24 +812,18 @@ msgid "The server did not say whether it saved “%1”."
 msgstr ""
 
 #: app/qml/Notices.qml
-msgid "It holds an entry that cannot be read. Is that yours?"
+msgid "The server did not say whether it saved one new item."
+msgid_plural "The server did not say whether it saved %1 new items."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml app/qml/SettingsPage.qml
+msgid "Look"
 msgstr ""
 
 #: app/qml/Notices.qml
-msgctxt "title, date and time"
-msgid "There is one now called “%1”, %2. Is that yours?"
-msgstr ""
-
-#: app/qml/Notices.qml
-msgid "There is one now called “%1”. Is that yours?"
-msgstr ""
-
-#: app/qml/Notices.qml
-msgid "Yes, it is saved"
-msgstr ""
-
-#: app/qml/Notices.qml
-msgid "No, save mine too"
+msgctxt "an item's title, what is not known about it"
+msgid "“%1”: %2"
 msgstr ""
 
 #: app/qml/Notices.qml
@@ -887,10 +919,6 @@ msgstr ""
 
 #: app/qml/SettingsPage.qml
 msgid "Quit %1"
-msgstr ""
-
-#: app/qml/SettingsPage.qml
-msgid "Look"
 msgstr ""
 
 #: app/qml/SettingsPage.qml
@@ -1197,6 +1225,61 @@ msgstr ""
 
 #: app/qml/TimePick.qml
 msgid "Set time"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "Was it saved?"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "title, date and time"
+msgid "“%1”, %2"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "a title"
+msgid "“%1”"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid ""
+"The connection broke before the server answered. Look whether these are "
+"there. Nothing is sent again without your word."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "These are new on the server and look like it. Is it one of them?"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid ""
+"Nothing like it was found on the server. It may have been moved or renamed "
+"since."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "There is also a new entry that cannot be read."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "an item on the server"
+msgid "Yes: %1"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is there, but none of these"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is there"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is not there: send it again"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "Decide later"
 msgstr ""
 
 #: app/qml/Util.js
