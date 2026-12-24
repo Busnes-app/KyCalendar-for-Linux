@@ -76,7 +76,7 @@ KYCAL_SERVER=<server binary> go test -tags krotri ./...   # and sign-in and sync
 scripts/dev.sh krotri                                # app build and tests in the KDE SDK; or ky
 KYCAL_SERVER=… scripts/dev.sh krotri                 # and the app against the real server
 SHOTS=<dir> scripts/dev.sh krotri -R ui              # screenshots; look at every one
-scripts/desktop-test.sh                              # keyring and notifications, on a private D-Bus session
+KYCAL_SERVER=… scripts/desktop-test.sh               # keyring and notifications, on a private D-Bus session
 scripts/bundle.sh out.flatpak
 scripts/go-sources.py                                # after any change to core/go.mod
 ```
