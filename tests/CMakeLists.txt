@@ -44,6 +44,9 @@ set_tests_properties(unit PROPERTIES ENVIRONMENT
 
 add_test(NAME metadata COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/metadata
   -DVERSION=${KY_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/metadata.cmake)
+# The check of the finished package, against the program built here.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME package COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_app_test.py $<TARGET_FILE:${KY_EXECUTABLE}> ${KY_BRAND})
 
 # Needs a private session bus, so scripts/desktop-test.sh runs it rather than ctest.
 add_executable(desktoptest desktoptest.cpp)
