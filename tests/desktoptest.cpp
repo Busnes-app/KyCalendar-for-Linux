@@ -4,6 +4,7 @@
 #include "Background.h"
 #include "Reminders.h"
 #include "SecretStore.h"
+#include "testserver.h"
 
 #include <QDBusInterface>
 #include <QDBusReply>
@@ -113,8 +114,49 @@ private Q_SLOTS:
             QVERIFY2(shown().contains(wanted), qPrintable(shown()));
             QCOMPARE(shown().contains(QStringLiteral("Oncology")) || shown().contains(QStringLiteral("Ward 7")), details);
         }
-        b.signOut();
+        // Those that name what they are about go with the choice.
+        b.setSetting(QStringLiteral("reminders/details"), false);
         QTRY_COMPARE(shown(), QString());
+        b.signOut();
+    }
+
+    // The server ends the session: what the desktop shows of the account goes, also at the next start, and
+    // nothing new comes.
+    void remindersEndWithTheSession()
+    {
+        const auto bin = qEnvironmentVariable("KYCAL_SERVER");
+        if (qEnvironmentVariableIsSet("NO_KEYRING") || bin.isEmpty())
+            QSKIP("no desktop stand-in in this run, or KYCAL_SERVER is not set");
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        const auto shown = [&] { return QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value().join(QLatin1Char('\n')); };
+        TestServer server(bin);
+        QVERIFY(server.start());
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        SecretStore secrets;
+        {
+            Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
+            b.start();
+            QTRY_VERIFY(b.ready());
+            b.signIn(server.origin, QStringLiteral("sam"), QStringLiteral("First-Pass-Phrase-1"), QStringLiteral("Second-Pass-Phrase-2"), {});
+            QTRY_VERIFY_WITH_TIMEOUT(!b.syncing() && b.status()[QStringLiteral("calendars")].toList().size() > 0, 30000);
+            Reminders reminders(&b);
+            reminders.show(QStringLiteral("Oncology"), {});
+            QTRY_COMPARE(shown(), QStringLiteral("Oncology|"));
+            QVERIFY(server.firstPassword(QStringLiteral("reset-password"), QStringLiteral("sam")));
+            b.sync();
+            QTRY_VERIFY(b.status()[QStringLiteral("expired")].toBool());
+            QTRY_COMPARE(shown(), QString());
+            reminders.show(QStringLiteral("Oncology"), {}); // as one that was on its way when the app was killed
+            QTRY_COMPARE(shown(), QStringLiteral("Oncology|"));
+        }
+        Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
+        Reminders reminders(&b);
+        b.start();
+        QTRY_VERIFY(b.status()[QStringLiteral("expired")].toBool());
+        QTRY_COMPARE(shown(), QString());
+        b.signOut();
+        QTRY_VERIFY(b.ready() && !b.status()[QStringLiteral("signed_in")].toBool());
     }
 
     // A desktop that never answers does not keep the switch for ever, and only the newest question counts.
