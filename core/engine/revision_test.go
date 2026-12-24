@@ -368,7 +368,7 @@ func TestSomeoneElseEndsTheLastSession(t *testing.T) {
 		ended <- c.Value
 		return reply(r, 200, "{}"), nil
 	}})
-	call[any](t, e, "signin", obj{"username": "alex", "persist": true})
+	enter(t, e, "alex")
 	select {
 	case got := <-ended:
 		if got != "cookie-sam" {
@@ -409,7 +409,7 @@ func TestACopyThatCannotBeDeletedIsReported(t *testing.T) {
 	if _, err := try[any](e, "signin", obj{"username": "alex", "persist": true}); codeOf(err) != "store" || e.status().Username != "sam" {
 		t.Errorf("the next account: %v, %s is signed in", err, e.status().Username)
 	}
-	if _, err := try[any](e, "signout", nil); codeOf(err) != "store" || !e.status().SignedIn || !e.status().Expired {
+	if _, err := try[any](e, "signout", nil); codeOf(err) != "store" || !e.status().SignedIn || e.status().Expired || e.status().Leaving {
 		t.Errorf("signing out: %v %+v", err, e.status())
 	}
 	if _, err := try[any](e, "memory_only", nil); codeOf(err) != "store" || !e.status().MemoryOnly {

@@ -57,8 +57,15 @@ func accountEngine(t *testing.T, rt http.RoundTripper) *Engine {
 	e := New()
 	e.http, e.signIn = &http.Client{Transport: rt}, signInAs{}
 	call[Status](t, e, "init", obj{"dir": t.TempDir(), "zone": "UTC"})
-	call[any](t, e, "signin", obj{"username": "sam", "persist": true})
+	enter(t, e, "sam")
 	return e
+}
+
+// enter signs in the way the app does: it is over when the keyring has the secret.
+func enter(t *testing.T, e *Engine, user string) {
+	t.Helper()
+	call[any](t, e, "signin", obj{"username": user, "persist": true})
+	call[any](t, e, "leaving", obj{"on": false})
 }
 
 func nothingOfSam(t *testing.T, e *Engine) {
@@ -81,7 +88,7 @@ func TestLateDaysNeverReachTheNextAccount(t *testing.T) {
 		go func() { _, err := try[any](e, "fetch", obj{"from": "2027-12-01", "days": 42}); done <- err }()
 		<-asked
 		call[any](t, e, "signout", obj{})
-		call[any](t, e, "signin", obj{"username": "alex", "persist": true})
+		enter(t, e, "alex")
 		close(answer)
 		if err := <-done; codeOf(err) != "signed_out" {
 			t.Errorf("the late answer: %v", err)
@@ -137,7 +144,7 @@ func TestALateYesIsNotForTheNextAccount(t *testing.T) {
 	go func() { _, err := try[any](e, "calendar.delete", obj{"id": "c"}); done <- err }()
 	<-asked
 	call[any](t, e, "signout", obj{})
-	call[any](t, e, "signin", obj{"username": "alex", "persist": true})
+	enter(t, e, "alex")
 	close(answer)
 	if err := <-done; codeOf(err) != "signed_out" {
 		t.Errorf("the late answer: %v", err)
@@ -155,7 +162,7 @@ func TestLateSyncNeverReachesTheNextAccount(t *testing.T) {
 	done := make(chan struct{})
 	go func() { e.Call("sync", nil); close(done) }()
 	<-asked
-	call[any](t, e, "signin", obj{"username": "alex", "persist": true})
+	enter(t, e, "alex")
 	close(answer)
 	<-done
 	nothingOfSam(t, e)

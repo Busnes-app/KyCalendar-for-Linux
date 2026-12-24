@@ -45,6 +45,35 @@ func restart(t *testing.T, e *Engine) *Engine {
 	return again
 }
 
+// copies lists what is kept of any account.
+func copies(t *testing.T, dir string) (names []string) {
+	t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range list {
+		if strings.Contains(f.Name(), ".store") && !strings.HasSuffix(f.Name(), permitMark) {
+			names = append(names, f.Name())
+		}
+	}
+	return names
+}
+
+// sayOf is what the person says to a question, seeing all that it shows: the first one is it, or none is.
+func sayOf(t *testing.T, e *Engine, u Unclear, same bool) {
+	t.Helper()
+	p := obj{"id": u.ID, "same": same}
+	seen := []string{}
+	for _, like := range u.Like {
+		seen = append(seen, like.UID)
+	}
+	if p["seen"] = seen; same && len(seen) > 0 {
+		p["uid"] = seen[0]
+	}
+	call[any](t, e, "unclear.answer", p)
+}
+
 func onDisk(t *testing.T, e *Engine) *State {
 	t.Helper()
 	st, err := e.store.load()
@@ -225,6 +254,7 @@ func TestAnUnreadableCopyIsNeverWrittenOver(t *testing.T) {
 			t.Errorf("%s: %d said again, %d kept", name, again.status().Aside, len(again.store.aside()))
 		}
 		call[any](t, again, "signout", nil)
+		call[any](t, again, "leaving", obj{"on": false})
 		if left, _ := os.ReadDir(e.dir); len(left) != 0 {
 			t.Errorf("%s: signing out left %v", name, left)
 		}
@@ -364,18 +394,18 @@ func TestAnUnclearAnswerIsAskedAbout(t *testing.T) {
 			now = now.Add(settleTime + time.Second)
 			_, _ = try[any](e, "sync", nil)
 			asks := e.status().Unclear
-			if posts != 1 || len(asks) != 1 || asks[0].Like == nil || asks[0].Like.UID != "srv1" || e.status().Pending != 2 {
+			if posts != 1 || len(asks) != 1 || len(asks[0].Like) != 1 || asks[0].Like[0].UID != "srv1" || e.status().Pending != 2 {
 				t.Fatalf("%s: sent %d times, asks %+v", name, posts, asks)
 			}
 			if e = restart(t, e); len(e.status().Unclear) != 1 {
 				t.Fatalf("%s: the question is gone after a restart", name)
 			}
 			free := full(t, e.dir)
-			if _, err := try[any](e, "unclear.answer", obj{"id": asks[0].ID, "same": same}); codeOf(err) != "not_saved" || len(e.status().Unclear) != 1 {
+			if _, err := try[any](e, "unclear.answer", obj{"id": asks[0].ID, "same": same, "uid": map[bool]string{true: "srv1"}[same], "seen": []string{"srv1"}}); codeOf(err) != "not_saved" || len(e.status().Unclear) != 1 {
 				t.Errorf("%s: answered on a full disk: %v", name, err)
 			}
 			free()
-			call[any](t, e, "unclear.answer", obj{"id": asks[0].ID, "same": same})
+			sayOf(t, e, asks[0], same)
 			var put string
 			f := e.http.Transport.(fake)
 			for _, uid := range []string{"srv1", "srv2"} {
@@ -413,11 +443,11 @@ func TestANoIsRemembered(t *testing.T) {
 		now = now.Add(settleTime + time.Second)
 		_, _ = try[any](e, "sync", nil)
 		asks := e.status().Unclear
-		if len(asks) != 1 || asks[0].Like == nil || asks[0].Like.UID != want {
+		if len(asks) != 1 || len(asks[0].Like) != 1 || asks[0].Like[0].UID != want {
 			t.Fatalf("asked %+v, want %s", asks, want)
 		}
 		e.state.Events = nil
-		call[any](t, e, "unclear.answer", obj{"id": asks[0].ID, "same": false})
+		sayOf(t, e, asks[0], false)
 	}
 }
 
@@ -456,7 +486,7 @@ func TestAQuestionHoldsUpNothingElse(t *testing.T) {
 		t.Fatalf("events %d, tasks %v, asks %+v", posts, tasks, e.status().Unclear)
 	}
 	for _, u := range e.status().Unclear {
-		call[any](t, e, "unclear.answer", obj{"id": u.ID, "same": true})
+		sayOf(t, e, u, true)
 	}
 	call[any](t, e, "sync", nil)
 	if len(tasks) != 3 || !strings.Contains(tasks[2], `"parent":"t1"`) || len(e.state.Outbox) != 0 {
@@ -464,29 +494,53 @@ func TestAQuestionHoldsUpNothingElse(t *testing.T) {
 	}
 }
 
-// What is surely not there is sent again without a question, and what never left the device at once.
-func TestWhatIsNotThereIsSentAgain(t *testing.T) {
-	for name, wait := range map[string]time.Duration{"unclear": settleTime + time.Second, "never reached": 0} {
-		posts := 0
-		f := fake{"POST /api/calendars/c/events": func(r *http.Request) (*http.Response, error) {
-			if posts++; posts > 1 {
-				return reply(r, 201, `{"uid":"srv","etag":"1"}`), nil
+// After an unclear answer nothing is sent again without the person's word, also when the server's list has
+// nothing like it: the list may be old. What never left the device is sent at once.
+func TestNothingIsSentAgainWithoutAYes(t *testing.T) {
+	for name, left := range map[string]bool{"unclear": true, "never reached": false} {
+		for _, kind := range []string{"event", "task"} {
+			posts := 0
+			post := func(r *http.Request) (*http.Response, error) {
+				if posts++; posts > 1 {
+					return reply(r, 201, `{"uid":"srv","etag":"1"}`), nil
+				}
+				if left {
+					return reply(r, 502, ""), nil
+				}
+				return nil, errors.New("no route")
 			}
-			if wait > 0 {
-				return reply(r, 502, ""), nil
+			e := accountEngine(t, fake{"POST /api/calendars/c/events": post, "POST /api/calendars/c/tasks": post,
+				"GET /api/calendars": says(200, `[{"id":"c","name":"Mine","role":"owner","components":["VEVENT","VTODO"]}]`)})
+			now := time.Now()
+			e.now = func() time.Time { return now }
+			writable(e)
+			fields := timed("Lunch", 1, 9)
+			if kind == "task" {
+				fields = obj{"title": "Lunch"}
 			}
-			return nil, errors.New("no route")
-		}}
-		e := accountEngine(t, f)
-		now := time.Now()
-		e.now = func() time.Time { return now }
-		writable(e)
-		call[any](t, e, "event.save", obj{"calendar": "c", "fields": timed("Lunch", 1, 9)})
-		_, _ = try[any](e, "sync", nil)
-		now = now.Add(wait)
-		call[any](t, e, "sync", nil)
-		if posts != 2 || len(e.state.Outbox) != 0 {
-			t.Errorf("%s: sent %d times, %d wait", name, posts, len(e.state.Outbox))
+			call[any](t, e, kind+".save", obj{"calendar": "c", "fields": fields})
+			_, _ = try[any](e, "sync", nil)
+			if !left {
+				call[any](t, e, "sync", nil)
+				if posts != 2 || len(e.state.Outbox) != 0 {
+					t.Errorf("%s %s: sent %d times, %d wait", name, kind, posts, len(e.state.Outbox))
+				}
+				continue
+			}
+			for range 3 {
+				now = now.Add(24 * time.Hour)
+				call[any](t, e, "sync", nil)
+				e = restart(t, e)
+			}
+			asks := e.status().Unclear
+			if posts != 1 || len(asks) != 1 || len(asks[0].Like) != 0 || asks[0].Hidden || asks[0].Title != "Lunch" || len(e.state.Outbox) != 1 {
+				t.Fatalf("%s: sent %d times, asks %+v", kind, posts, asks)
+			}
+			sayOf(t, e, asks[0], false)
+			call[any](t, e, "sync", nil)
+			if posts != 2 || len(e.state.Outbox) != 0 {
+				t.Errorf("%s: after the yes: sent %d times, %d wait", kind, posts, len(e.state.Outbox))
+			}
 		}
 	}
 	// An entry that cannot be read may be the one: the person is asked.
@@ -502,12 +556,43 @@ func TestWhatIsNotThereIsSentAgain(t *testing.T) {
 	now = now.Add(settleTime + time.Second)
 	_, _ = try[any](e, "sync", nil)
 	asks := e.status().Unclear
-	if posts != 1 || len(asks) != 1 || asks[0].Like != nil {
+	if posts != 1 || len(asks) != 1 || len(asks[0].Like) != 0 || !asks[0].Hidden {
 		t.Fatalf("sent %d times, asks %+v", posts, asks)
 	}
-	call[any](t, e, "unclear.answer", obj{"id": asks[0].ID, "same": true})
+	sayOf(t, e, asks[0], true)
 	if len(e.state.Outbox) != 0 || len(e.state.Problems) != 1 || e.state.Problems[0].Fields.Location != "Later" {
 		t.Errorf("the later change is gone without a word: %+v", e.state.Problems)
+	}
+}
+
+// What the server's list shows is looked up again as long as the question is open, and an answer counts only for
+// what the person has seen.
+func TestAQuestionKeepsUpWithTheServer(t *testing.T) {
+	stored := []string{}
+	posts := 0
+	e := accountEngine(t, proxied(func(r *http.Request) (*http.Response, error) { posts++; return reply(r, 502, ""), nil }, &stored, alike("Lunch")))
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	writable(e)
+	call[any](t, e, "event.save", obj{"calendar": "c", "fields": timed("Lunch", 1, 9)})
+	_, _ = try[any](e, "sync", nil)
+	now = now.Add(2 * settleTime)
+	call[any](t, e, "sync", nil)
+	before := e.status().Unclear[0]
+	stored = append(stored, "late")
+	call[any](t, e, "sync", nil)
+	if like := e.status().Unclear[0].Like; len(before.Like) != 0 || len(like) != 1 || like[0].UID != "late" {
+		t.Fatalf("shows %+v", like)
+	}
+	if _, err := try[any](e, "unclear.answer", obj{"id": before.ID, "same": false, "seen": []string{}}); codeOf(err) != "look_again" || len(e.status().Unclear) != 1 {
+		t.Errorf("a no to a list nobody has seen: %v", err)
+	}
+	if _, err := try[any](e, "unclear.answer", obj{"id": before.ID, "same": true, "uid": "gone"}); codeOf(err) != "look_again" || posts != 1 {
+		t.Errorf("a yes to one that is not there: %v", err)
+	}
+	sayOf(t, e, e.status().Unclear[0], true)
+	if len(e.state.Outbox) != 0 {
+		t.Error("it still waits")
 	}
 }
 
@@ -639,7 +724,7 @@ func TestARefusalHoldsAfterARestart(t *testing.T) {
 	if posts != 0 {
 		t.Error("something was sent with the ended session")
 	}
-	call[any](t, e, "signin", obj{"username": "sam", "persist": true})
+	enter(t, e, "sam")
 	call[any](t, e, "sync", nil)
 	if posts != 1 || e.status().Expired || len(e.status().Problems) != 1 || onDisk(t, e).Ended {
 		t.Errorf("after signing in: sent %d times, %+v", posts, e.status())
@@ -676,10 +761,15 @@ func TestSigningOutGoesOnAfterAKill(t *testing.T) {
 	}
 	free()
 	call[any](t, e, "leaving", obj{"on": true})
+	secret := Secret{Session: e.session, StoreKey: bytes.Clone(e.key)}
 	e.release()
 	again := New()
+	again.http = e.http
 	if s := call[Status](t, again, "init", obj{"dir": e.dir, "zone": "UTC"}); !s.Leaving {
 		t.Fatal("forgotten")
+	}
+	if s := call[Status](t, again, "resume", obj{"secret": secret}); !s.Leaving || s.SignedIn {
+		t.Fatalf("opened again: %+v", s)
 	}
 	call[any](t, again, "signout", nil)
 	call[any](t, again, "leaving", obj{"on": false})
@@ -692,7 +782,7 @@ func TestSigningOutGoesOnAfterAKill(t *testing.T) {
 	again = New()
 	call[any](t, again, "init", obj{"dir": e.dir, "zone": "UTC"})
 	call[any](t, again, "signout", nil)
-	if left, _ := os.ReadDir(e.dir); len(left) != 1 {
+	if left := copies(t, e.dir); len(left) != 1 {
 		t.Errorf("deleted without being asked: %v", left)
 	}
 }
