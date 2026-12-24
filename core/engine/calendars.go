@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"net/http"
@@ -11,18 +12,24 @@ import (
 )
 
 // Calendar management needs the server at once: a calendar made offline could not hold events
-// other changes name. Each call syncs afterwards.
-func (e *Engine) online(timeout time.Duration, f func(context.Context, *client) error) (any, error) {
+// other changes name. Each call syncs afterwards. what names the change for the person: it is on the disk before
+// anything is sent, so that a kill before the answer is not passed over in silence. "" changes nothing of theirs.
+func (e *Engine) online(timeout time.Duration, what string, f func(context.Context, *client) error) (any, error) {
 	api := e.api()
 	if api == nil {
 		return nil, errSignedOut
 	}
 	ctx, cancel := e.within(timeout)
 	defer cancel()
+	if err := e.doing(api, what, true); err != nil {
+		return nil, err
+	}
 	err := f(ctx, api)
 	if ctx.Err() == context.Canceled { // it ended with the session, also when the server had said yes
 		return nil, errSignedOut
 	}
+	// The person hears the answer now, so the note goes. When it cannot, they are asked to look at the next start.
+	_ = e.doing(api, what, false)
 	if err != nil {
 		if known, ok := err.(*Error); ok && known.sent {
 			_, _ = e.sync(none{}) // so that the person can look
@@ -34,6 +41,29 @@ func (e *Engine) online(timeout time.Duration, f func(context.Context, *client) 
 		return nil, err
 	}
 	return e.sync(none{})
+}
+
+// doing writes down what is asked of the server now, or that the answer is here.
+func (e *Engine) doing(api *client, what string, on bool) error {
+	if what == "" {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.speaksFor(api) {
+		return errSignedOut
+	}
+	before := e.state.Doing
+	if on {
+		e.state.Doing = append(slices.Clone(before), what)
+	} else if at := slices.Index(before, what); at >= 0 {
+		e.state.Doing = slices.Delete(slices.Clone(before), at, at+1)
+	}
+	if e.save() != written && on {
+		e.state.Doing = before
+		return errNotSaved
+	}
+	return nil
 }
 
 type calendarBody struct {
@@ -72,7 +102,7 @@ func (e *Engine) createCalendar(p struct {
 		return e.statusLocked(), nil
 	}
 	e.mu.Unlock()
-	return e.online(time.Minute, func(ctx context.Context, api *client) error {
+	return e.online(time.Minute, p.Name, func(ctx context.Context, api *client) error {
 		_, err := api.do(ctx, http.MethodPost, "/api/calendars", nil, "", p.calendarBody, nil)
 		return err
 	})
@@ -108,7 +138,7 @@ func (e *Engine) updateCalendar(p struct {
 	if err != nil {
 		return nil, err
 	}
-	return e.online(time.Minute, func(ctx context.Context, api *client) error {
+	return e.online(time.Minute, p.Name, func(ctx context.Context, api *client) error {
 		if len(edit) == 0 {
 			return nil
 		}
@@ -156,11 +186,15 @@ func (e *Engine) deleteCalendar(p idParam) (any, error) {
 		return e.statusLocked(), nil
 	}
 	err := e.mayChange(p.ID, "owner")
+	name := ""
+	if err == nil {
+		name = e.state.calendar(p.ID).Name
+	}
 	e.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return e.online(2*time.Minute, func(ctx context.Context, api *client) error {
+	return e.online(2*time.Minute, cmp.Or(name, "?"), func(ctx context.Context, api *client) error {
 		if _, err := api.do(ctx, http.MethodDelete, "/api/calendars/"+url.PathEscape(p.ID), nil, "", nil, nil); err != nil {
 			return err
 		}
@@ -190,7 +224,7 @@ func (e *Engine) subscribe(p struct {
 	if u, err := url.Parse(link); err != nil || u.Host == "" || !slices.Contains([]string{"https", "http", "webcal"}, strings.ToLower(u.Scheme)) {
 		return nil, fail("invalid", "Paste the calendar's link. It starts with https:// or webcal://.")
 	}
-	return e.online(150*time.Second, func(ctx context.Context, api *client) error {
+	return e.online(150*time.Second, p.Name, func(ctx context.Context, api *client) error {
 		long := *api
 		h := *api.http
 		h.Timeout = 150 * time.Second // the server may wait on a slow feed
@@ -202,7 +236,7 @@ func (e *Engine) subscribe(p struct {
 }
 
 func (e *Engine) refreshSubscription(p idParam) (any, error) {
-	return e.online(150*time.Second, func(ctx context.Context, api *client) error {
+	return e.online(150*time.Second, "", func(ctx context.Context, api *client) error {
 		_, err := api.do(ctx, http.MethodPost, "/api/calendars/"+url.PathEscape(p.ID)+"/refresh", nil, "", nil, nil)
 		return badLink(err)
 	})
@@ -240,10 +274,12 @@ func (e *Engine) importCSV(p struct {
 		return nil, fail("too_large", "The file is too large; the limit is 1 MiB.")
 	}
 	e.mu.Lock()
-	refused := e.state != nil
+	refused, name := e.state != nil, "?"
 	if refused {
 		c := e.state.calendar(p.ID)
-		refused = c == nil || !c.writable() || !c.holds("VEVENT")
+		if refused = c == nil || !c.writable() || !c.holds("VEVENT"); c != nil {
+			name = cmp.Or(c.Name, name)
+		}
 	}
 	e.mu.Unlock()
 	if refused { // the file stays here when the server is certain to refuse it
@@ -255,7 +291,7 @@ func (e *Engine) importCSV(p struct {
 		q.Set("date_order", "dmy")
 	}
 	var report ImportReport
-	if _, err := e.online(5*time.Minute, func(ctx context.Context, api *client) error {
+	if _, err := e.online(5*time.Minute, name, func(ctx context.Context, api *client) error {
 		long := *api
 		h := *api.http
 		h.Timeout = 5 * time.Minute
