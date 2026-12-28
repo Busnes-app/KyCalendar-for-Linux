@@ -15,14 +15,21 @@ APPS = {"krotri": ("com.krotri.calendar", "com.krotri", "krotri.com", "krotri-ca
         "ky": ("com.kysecurity.calendar", "com.kysecurity", "kysecurity.com", "kycalendar", "KyCalendar")}
 
 
+def made(template, brand):
+    i, _, _, command, name = APPS[brand]
+    text = (root / "packaging/linux" / template).read_text()
+    return text.replace("@KY_APP_ID@", i).replace("@KY_BRAND_NAME@", name).replace("@KY_EXECUTABLE@", command).replace("@CMAKE_INSTALL_FULL_BINDIR@", "/app/bin").encode()
+
+
 def package(brand):
     """A right one, around a program that holds what a built one does."""
     i, vendor, domain, command, name = APPS[brand]
     identity = json.dumps({"id": i, "vendor": vendor, "name": "calendar", "domain": domain, "program": command, "product": name}, separators=(",", ":"))
     tags = "\nbuild\t-tags=krotri" if brand == "krotri" else ""
     return {"refs": [f"app/{i}/x86_64/stable"], "files": {
-        f"export/share/applications/{i}.desktop": f"[Desktop Entry]\nName={name}\nExec={command}\nIcon={i}\n".encode(),
-        f"export/share/dbus-1/services/{i}.service": f"[D-BUS Service]\nName={i}\nExec=/app/bin/{command}\n".encode(),
+        f"export/share/applications/{i}.desktop": made("app.desktop.in", brand),
+        f"export/share/dbus-1/services/{i}.service": made("app.service.in", brand),
+        f"export/share/icons/hicolor/scalable/apps/{i}.svg": b"<svg/>",
         f"export/share/metainfo/{i}.metainfo.xml": f"<component>\n  <id>{i}</id>\n  <name>{name}</name>\n</component>\n".encode(),
         f"files/bin/{command}": f"\0{i}\0KY-APP-IDENTITY{identity}\0KY-CORE-BRAND{{{brand}}}\nbuild\t-buildmode=c-archive{tags}\nbuild\t-trimpath=true\n".encode(),
         "files/lib/libqt6keychain.so.1": b"\x7fELF",
@@ -52,6 +59,10 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
         assert old in right["files"][p], old
         return with_file(p, right["files"][p].replace(old, new))
 
+    # How flatpak before 1.17 writes the same permission.
+    older = edit("metadata", "sockets=fallback-x11;wayland;", "sockets=x11;wayland;fallback-x11;")
+    assert app.wrong(brand, **{**right, **older}) == [], app.wrong(brand, **{**right, **older})
+
     mode = "\nbuild\t-buildmode=c-archive"
     # What is wrong, how, and the words that have to say so: a refusal for another reason proves nothing.
     for what, change, says in [
@@ -78,7 +89,12 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
         ("a launcher for something else", edit(launcher, f"Exec={command}\n", "Exec=sh\n"), "its launcher"),
         ("a bus service for something else", edit(bus, f"Exec=/app/bin/{command}\n", "Exec=sh\n"), "its D-Bus service"),
         ("the other name in the shop", edit(f"export/share/metainfo/{i}.metainfo.xml", f"<name>{name}<", f"<name>{oname}<"), "its store entry"),
-        ("the other app's files", {"files": {**theirs["files"], **right["files"]}}, "files of another app"),
+        ("the other app's files", {"files": {**theirs["files"], **right["files"]}}, "the desktop gets"),
+        ("a second launcher of its own", with_file(f"export/share/applications/{i}.extra.desktop", right["files"][launcher]), "the desktop gets"),
+        ("no launcher", {"files": {p: b for p, b in right["files"].items() if p != launcher}}, "the desktop gets"),
+        ("something else in the launcher's menu", with_file(launcher, right["files"][launcher] + b"\n[Desktop Action x]\nName=x\nExec=sh\n"), "its launcher"),
+        ("one more line for the bus", with_file(bus, right["files"][bus] + b"SystemdService=x.service\n"), "its D-Bus service"),
+        ("X11 also next to Wayland", edit("metadata", "sockets=fallback-x11;wayland;", "sockets=x11;wayland;"), "Context sockets"),
         ("the other metadata", with_file("metadata", theirs["files"]["metadata"]), "the package is for"),
         ("another command", edit("metadata", f"command={command}", "command=sh"), "the package is for"),
         ("another runtime", edit("metadata", "Platform/x86_64/6.11", "Platform/x86_64/6.9"), "the package is for"),

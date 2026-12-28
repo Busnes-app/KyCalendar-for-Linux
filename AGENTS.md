@@ -22,7 +22,7 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - Krotri Calendar and KyCalendar are two apps, installed side by side, that share nothing on a device.
   `packaging/app-id.json` is the one place for the IDs, and they never change. The binary, D-Bus name, keyring
   service, folders and file names follow from them in `packaging/brand/brand.cmake`. Nothing may be published
-  before `scripts/check-app.py` has passed on the file; `scripts/bundle.sh` runs it and deletes a file that fails.
+  before `scripts/check-app.py` has passed on the file; `scripts/bundle.sh` runs it and names the file after it passed.
 - Secrets go to the Secret Service only. No keyring: keep the session in memory and say so. The
   secret never reaches QML, a log or a file: `Backend::call` refuses the account's own calls.
 - TLS floor (`core/engine/tls.go`): TLS 1.2, RSA 2048, P-256, system authorities, no redirects.

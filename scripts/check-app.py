@@ -72,21 +72,23 @@ def wrong(brand, refs, files):
     def text(path):
         return files.get(path, b"").decode("utf-8", "replace")
 
-    def entry(path, section):
-        try:
-            return ini(text(path)).get(section, {})
-        except configparser.Error as e:
-            return {"unreadable": type(e).__name__}
+    def ours(template):
+        """What the build makes of a file in packaging/linux."""
+        made = (ROOT / "packaging/linux" / template).read_text()
+        for key, value in {"KY_APP_ID": app_id, "KY_BRAND_NAME": name, "KY_EXECUTABLE": command, "CMAKE_INSTALL_FULL_BINDIR": "/app/bin"}.items():
+            made = made.replace(f"@{key}@", value)
+        return made
 
     parts = refs[0].split("/") if len(refs) == 1 else []
     arch = parts[2] if len(parts) == 4 else "?"
     same("it installs", refs, [f"app/{app_id}/{arch}/{line('default-branch')}"])
-    exported = [Path(p).name for p in files if p.startswith("export/")]
-    same("files of another app", [n for n in exported if not n.startswith(app_id + ".")], [])
-    launcher = entry(f"export/share/applications/{app_id}.desktop", "Desktop Entry")
-    same("its launcher", {k: launcher.get(k) for k in ("Name", "Exec", "Icon")}, {"Name": name, "Exec": command, "Icon": app_id})
-    same("its D-Bus service", entry(f"export/share/dbus-1/services/{app_id}.service", "D-BUS Service"), {"Name": app_id, "Exec": f"/app/bin/{command}"})
-    same("its store entry", re.findall(r"^  <(?:id|name)>(.*)</", text(f"export/share/metainfo/{app_id}.metainfo.xml"), re.M), [app_id, name])
+    # `export` is what the desktop gets to see: these four files and no other launcher, service, file type or unit.
+    launcher, service, store, icon = (f"export/share/{p}" for p in (
+        f"applications/{app_id}.desktop", f"dbus-1/services/{app_id}.service", f"metainfo/{app_id}.metainfo.xml", f"icons/hicolor/scalable/apps/{app_id}.svg"))
+    same("the desktop gets", sorted(p for p in files if p.startswith("export/")), sorted([launcher, service, store, icon]))
+    same("its launcher", text(launcher), ours("app.desktop.in"))
+    same("its D-Bus service", text(service), ours("app.service.in"))
+    same("its store entry", re.findall(r"^  <(?:id|name)>(.*)</", text(store), re.M), [app_id, name])
 
     # The program itself: what it was built to be.
     same("its programs", sorted(p for p in files if p.startswith("files/bin/")), [f"files/bin/{command}"])
@@ -116,6 +118,10 @@ def wrong(brand, refs, files):
     for section, want in {f"Extension {app_id}.Debug": debug, "Build": {"built-extensions": f"{app_id}.Debug;"}}.items():
         same(f"[{section}]", found.pop(section, want), want)
     reach = {(s, k): set(filter(None, v.split(";"))) for s, keys in found.items() for k, v in keys.items()}
+    # Before 1.17 flatpak writes "x11" next to "fallback-x11", and every version reads the two as the fallback alone.
+    sockets = reach.get(("Context", "sockets"), set())
+    if "fallback-x11" in sockets:
+        sockets.discard("x11")
     want = permissions(manifest)
     for k in sorted(reach.keys() | want.keys()):
         same(f"it may reach {' '.join(k)}", sorted(reach.get(k, ())), sorted(want.get(k, ())))
