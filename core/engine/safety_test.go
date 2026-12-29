@@ -791,11 +791,12 @@ func TestARecoveredSessionIsCheckedForItsAccount(t *testing.T) {
 
 // A change a full server has no room for stays, the person hears why, and what makes room still goes out.
 func TestAFullServerHoldsUpNothingElse(t *testing.T) {
-	full, puts, deletes := true, 0, 0
+	full, reads, puts, deletes := true, 0, 0, 0
 	at := dateIn(1)
 	list := `{"calendar_id":"c","uid":"%s","etag":"1","title":"%s","editable":true,"zone":"UTC","start":"` + at + `T09:00:00Z","end":"` + at + `T09:30:00Z","series_start":"` + at + `T09:00:00Z","series_end":"` + at + `T09:30:00Z"}`
 	e := accountEngine(t, fake{
 		"GET /api/events": func(r *http.Request) (*http.Response, error) {
+			reads++
 			return reply(r, 200, "["+fmt.Sprintf(list, "a", "Notes")+","+fmt.Sprintf(list, "b", "Old")+"]"), nil
 		},
 		"GET /api/calendars": says(200, `[{"id":"c","name":"Mine","role":"owner","components":["VEVENT"]}]`),
@@ -810,9 +811,10 @@ func TestAFullServerHoldsUpNothingElse(t *testing.T) {
 	call[any](t, e, "sync", nil)
 	save(t, e, obj{"calendar": "c", "uid": "a", "scope": "all"}, func(f *Fields) { f.Title = "Longer notes" })
 	call[any](t, e, "event.delete", obj{"calendar": "c", "uid": "b", "etag": "1"})
+	reads = 0
 	_, err := try[any](e, "sync", nil)
-	if s := e.status(); codeOf(err) != "quota" || puts != 1 || deletes != 1 || s.Pending != 1 || s.Offline || len(s.Problems) != 0 {
-		t.Errorf("full: %v, %d puts, %d deletes, %+v", err, puts, deletes, s)
+	if s := e.status(); codeOf(err) != "quota" || puts != 1 || deletes != 1 || reads == 0 || s.Pending != 1 || s.Offline || len(s.Problems) != 0 {
+		t.Errorf("full: %v, %d puts, %d deletes, %d reads, %+v", err, puts, deletes, reads, s)
 	}
 	full = false
 	if call[any](t, e, "sync", nil); puts != 2 || e.status().Pending != 0 {
