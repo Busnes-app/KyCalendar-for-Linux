@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -70,7 +71,7 @@ func (c *client) get(ctx context.Context, path string, q url.Values, out any) er
 
 // do sends one request. When the server no longer knows the CSRF token (a restart, or an ended
 // session), its own contract is to read /api/auth/me once and try again: that hands out a new
-// token, or says that the session has ended.
+// token, or says that the session has ended. The same request goes out again only for the same account.
 func (c *client) do(ctx context.Context, method, path string, q url.Values, etag string, body, out any) (*http.Response, error) {
 	resp, err := c.once(ctx, method, path, q, etag, body, out)
 	if known, ok := err.(*Error); ok && method == http.MethodGet {
@@ -79,29 +80,50 @@ func (c *client) do(ctx context.Context, method, path string, q url.Values, etag
 	if c.session == nil || codeOf(err) != "csrf_failed" {
 		return resp, err
 	}
-	var me struct {
-		Authenticated bool `json:"authenticated"`
-	}
-	fresh, meErr := c.once(ctx, http.MethodGet, "/api/auth/me", nil, "", nil, &me)
-	if known, ok := meErr.(*Error); ok {
-		known.sent = false // the request itself was refused before
-	}
-	if meErr != nil && statusOf(meErr) != http.StatusForbidden {
+	renewed, meErr := c.sameUser(ctx)
+	if meErr != nil {
 		return nil, meErr
 	}
-	if meErr != nil || !me.Authenticated {
-		return nil, &Error{Status: http.StatusUnauthorized, Code: "signed_out", Msg: messages["signed_out"]}
+	if !renewed {
+		return nil, err
 	}
-	for _, k := range fresh.Cookies() {
+	return c.once(ctx, method, path, q, etag, body, out)
+}
+
+// sameUser asks the server whose session this is. Anybody but the account it was made for is the same as
+// nobody: signed out. Only then is a new CSRF token taken; renewed says that there was one.
+func (c *client) sameUser(ctx context.Context) (renewed bool, err error) {
+	var me struct {
+		Authenticated bool `json:"authenticated"`
+		User          struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	resp, err := c.once(ctx, http.MethodGet, "/api/auth/me", nil, "", nil, &me)
+	if known, ok := err.(*Error); ok {
+		known.sent = false // it only reads
+	}
+	if err != nil && statusOf(err) != http.StatusForbidden {
+		return false, err
+	}
+	if err == nil && me.Authenticated && me.User.ID == "" {
+		return false, &Error{Status: resp.StatusCode, Code: "bad_response", Msg: "The server's answer was not understood."}
+	}
+	if err != nil || !me.Authenticated || me.User.ID != c.session.UserID {
+		return false, &Error{Status: http.StatusUnauthorized, Code: "signed_out", Msg: messages["signed_out"]}
+	}
+	for _, k := range resp.Cookies() {
 		if k.Name == csrfCookie && k.Value != "" {
-			c.session.CSRF = k.Value
-			if c.renewed != nil {
-				c.renewed(k.Value)
+			if c.session.CSRF != k.Value {
+				c.session.CSRF = k.Value
+				if c.renewed != nil {
+					c.renewed(k.Value)
+				}
 			}
-			return c.once(ctx, method, path, q, etag, body, out)
+			return true, nil
 		}
 	}
-	return nil, err
+	return false, nil
 }
 
 // once sends one request as it is. body is JSON-encoded, except []byte, which goes as it is. etag becomes
@@ -238,14 +260,47 @@ var messages = map[string]string{
 	"unavailable":              "The server is not available right now. Try again in a moment.",
 }
 
-// answerError is what a refusal means: by its code when this app knows it, and otherwise by its status.
+// codeStatus is the status each code comes with (KyCalendar internal/api). With any other status it is
+// somebody else's, or a mistake, and only the status counts. A code that is not here says what its status
+// says already.
+var codeStatus = map[string][]int{
+	"attendees_series_only":    {400},
+	"bad_attendee":             {400},
+	"bad_parent":               {400},
+	"bad_partstat":             {400},
+	"bad_task":                 {400},
+	"conflict":                 {409, 412},
+	"csrf_failed":              {403},
+	"events_only":              {422},
+	"export_only":              {403},
+	"import_rate_limited":      {429},
+	"import_running":           {409},
+	"imports_busy":             {503},
+	"invite_limit":             {429},
+	"no_address":               {422},
+	"not_invited":              {422},
+	"not_organizer":            {403},
+	"org_import_running":       {409},
+	"org_not_active":           {403},
+	"password_change_required": {403},
+	"quota":                    {409, 507},
+	"scheduling_off":           {422},
+	"sealed_content":           {403},
+	"tasks_only":               {422},
+	"too_many_attendees":       {400},
+	"too_many_instances":       {422},
+	"too_many_tasks":           {422},
+}
+
+// answerError is what a refusal means: by its code when this app knows it with this status, and otherwise by
+// its status.
 func answerError(status int, raw []byte) *Error {
 	var b struct {
 		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(raw, &b)
 	code := b.Code
-	if messages[code] == "" {
+	if !slices.Contains(codeStatus[code], status) {
 		switch {
 		case status >= 300 && status < 400:
 			code = "redirect"
@@ -268,7 +323,7 @@ func answerError(status int, raw []byte) *Error {
 		}
 	}
 	// After a 5xx nobody knows: the answer may be a proxy's, and the server behind it may have stored it.
-	return &Error{Status: status, Code: code, Msg: messages[code], sent: status >= 500 && code != "quota"}
+	return &Error{Status: status, Code: code, Msg: messages[code], sent: status >= 500}
 }
 
 // retryable reports a failure that may pass by itself: no connection, or a busy server.
@@ -279,12 +334,12 @@ func retryable(err error) bool {
 
 // refused reports a definite no to what was sent: the server's, or this app's own. Everything else says
 // nothing about the change itself (no connection, a certificate, an ended session, a stranger's
-// page in between), so the change is kept and sent again.
+// page in between, any 5xx), so the change is kept and sent again.
 func refused(err error) bool {
 	switch codeOf(err) {
 	case "offline", "weak_certificate", "bad_certificate", "signed_out", "csrf_failed", "password_change_required", "export_only", "org_not_active", "not_saved", "ask":
 		return false
-	case "quota", "invite_limit":
+	case "invite_limit":
 		return true
 	}
 	s := statusOf(err)

@@ -9,9 +9,11 @@
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <memory>
 #include <optional>
 
 using Result = SecretStore::Result;
@@ -77,6 +79,107 @@ private Q_SLOTS:
         QTRY_COMPARE(opened.size(), 1);
         b.signOut();
         QTRY_COMPARE(shown(), QStringList());
+    }
+
+    // A desktop that cannot take the reminders back at that moment is asked again: when it is on the bus again,
+    // after a while, and by the next start. A newer reminder in the same place stays.
+    void remindersLeaveAfterAnOutage_data()
+    {
+        QTest::addColumn<QString>("outage");
+        QTest::addColumn<bool>("restart");
+        QTest::addColumn<bool>("details"); // turned off, instead of signing out
+        QTest::newRow("gone") << QStringLiteral("gone") << false << false;
+        QTest::newRow("gone, and the app ends") << QStringLiteral("gone") << true << false;
+        QTest::newRow("gone, details off") << QStringLiteral("gone") << false << true;
+        QTest::newRow("broken") << QStringLiteral("broken") << false << false;
+        QTest::newRow("broken, and the app ends") << QStringLiteral("broken") << true << false;
+    }
+    void remindersLeaveAfterAnOutage()
+    {
+        if (qEnvironmentVariableIsSet("NO_KEYRING"))
+            QSKIP("no desktop stand-in in this run");
+        QFETCH(QString, outage);
+        QFETCH(bool, restart);
+        QFETCH(bool, details);
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.secrets"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        const auto shown = [&] { return QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value().join(QLatin1Char('\n')); };
+        const auto back = qScopeGuard([&] { desktop.call(QStringLiteral("Portal"), QString()); });
+        const int retry = outage == QLatin1String("gone") ? 3600'000 : 1000; // coming back is enough
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        SecretStore secrets;
+        Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready());
+        b.startDemo();
+        QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
+        b.setSetting(QStringLiteral("reminders/details"), true);
+        auto reminders = std::make_unique<Reminders>(&b, nullptr, retry);
+        const auto owed = [&] { return b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(); };
+        reminders->show(QStringLiteral("Oncology"), {});
+        reminders->show(QStringLiteral("Dentist"), {});
+        QTRY_COMPARE(shown(), QStringLiteral("Oncology|\nDentist|"));
+        desktop.call(QStringLiteral("Portal"), outage);
+        if (details) {
+            b.setSetting(QStringLiteral("reminders/details"), false);
+        } else {
+            b.signOut();
+            QTRY_VERIFY(!b.status()[QStringLiteral("signed_in")].toBool() && b.ready());
+            b.startDemo(); // the next account is in: nothing but the outage is left to clear
+            QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
+        }
+        QTest::qWait(300);
+        QCOMPARE(shown(), QStringLiteral("Oncology|\nDentist|"));
+        QCOMPARE(owed(), 20);
+        if (restart)
+            reminders.reset();
+        desktop.call(QStringLiteral("Portal"), QString());
+        if (restart) {
+            QTest::qWait(200);
+            QCOMPARE(shown(), QStringLiteral("Oncology|\nDentist|"));
+            reminders = std::make_unique<Reminders>(&b, nullptr, 3600'000);
+        }
+        QTRY_COMPARE(shown(), QString());
+        QTRY_COMPARE(owed(), 0);
+    }
+
+    void aNewReminderInAnOwedPlaceStays()
+    {
+        if (qEnvironmentVariableIsSet("NO_KEYRING"))
+            QSKIP("no desktop stand-in in this run");
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.secrets"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        const auto shown = [&] { return QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value().join(QLatin1Char('\n')); };
+        const auto back = qScopeGuard([&] { desktop.call(QStringLiteral("Portal"), QString()); });
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        SecretStore secrets;
+        Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready());
+        b.startDemo();
+        QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
+        b.setSetting(QStringLiteral("reminders/details"), true);
+        Reminders reminders(&b, nullptr, 1000);
+        for (const auto &title : {QStringLiteral("Oncology"), QStringLiteral("Dentist")})
+            reminders.show(title, {});
+        QTRY_COMPARE(shown(), QStringLiteral("Oncology|\nDentist|"));
+        desktop.call(QStringLiteral("Portal"), QStringLiteral("broken"));
+        b.setSetting(QStringLiteral("reminders/details"), false);
+        QTest::qWait(300);
+        QCOMPARE(shown(), QStringLiteral("Oncology|\nDentist|"));
+        b.setSetting(QStringLiteral("reminders/next"), 0); // the first one's place
+        reminders.show(QStringLiteral("Lost"), {}); // the desktop did not take it, so the old one is still owed
+        QTest::qWait(100);
+        QCOMPARE(b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(), 20);
+        b.setSetting(QStringLiteral("reminders/next"), 0);
+        desktop.call(QStringLiteral("Portal"), QString());
+        reminders.show(QStringLiteral("Event in 10 minutes"), {});
+        QTRY_COMPARE(shown(), QStringLiteral("Event in 10 minutes|"));
+        QTest::qWait(1500); // the next try takes the rest and leaves this one
+        QCOMPARE(shown(), QStringLiteral("Event in 10 minutes|"));
+        QCOMPARE(b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(), 0);
+        b.signOut();
+        QTRY_COMPARE(shown(), QString());
     }
 
     // What the desktop is given, and so what a locked screen can show: how soon. The rest only after a yes.

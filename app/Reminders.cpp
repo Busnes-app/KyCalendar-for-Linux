@@ -4,12 +4,16 @@
 #include <KLocalizedString>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QLocale>
 
 namespace {
 constexpr int kKept = 20; // the desktop holds at most this many; a new one replaces the oldest
+const QString kOwed = QStringLiteral("reminders/owed"); // which ones the desktop still has to take back
 const QString kService = QStringLiteral("org.freedesktop.portal.Desktop");
 const QString kPath = QStringLiteral("/org/freedesktop/portal/desktop");
 const QString kInterface = QStringLiteral("org.freedesktop.portal.Notification");
@@ -18,19 +22,24 @@ QString idOf(int i)
 {
     return QStringLiteral("reminder-%1").arg(i);
 }
-
-void portal(const QString &method, const QVariantList &arguments)
-{
-    auto call = QDBusMessage::createMethodCall(kService, kPath, kInterface, method);
-    call.setArguments(arguments);
-    QDBusConnection::sessionBus().send(call);
-}
 }
 
-Reminders::Reminders(Backend *backend, QObject *parent)
+Reminders::Reminders(Backend *backend, QObject *parent, int retryMs)
     : QObject(parent)
     , m_backend(backend)
 {
+    // What could not be taken back before the app ended last time is still owed.
+    for (const auto &name : m_backend->setting(kOwed, QStringList()).toStringList()) {
+        bool ok = false;
+        if (const int i = name.toInt(&ok); ok && i >= 0 && i < kKept)
+            m_owed.insert(i);
+    }
+    m_retry.setSingleShot(true);
+    m_retry.setInterval(retryMs);
+    connect(&m_retry, &QTimer::timeout, this, &Reminders::takeBack);
+    auto *desktop = new QDBusServiceWatcher(kService, QDBusConnection::sessionBus(), QDBusServiceWatcher::WatchForRegistration, this);
+    connect(desktop, &QDBusServiceWatcher::serviceRegistered, this, &Reminders::takeBack);
+    takeBack();
     connect(&m_timer, &QTimer::timeout, this, &Reminders::check);
     m_timer.start(30 * 1000);
     connect(backend, &Backend::accountChanged, this, &Reminders::clear);
@@ -131,7 +140,30 @@ void Reminders::show(const QString &title, const QString &words)
     QVariantMap note{{QStringLiteral("title"), title}, {QStringLiteral("default-action"), QStringLiteral("open")}};
     if (!words.isEmpty())
         note[QStringLiteral("body")] = words;
-    portal(QStringLiteral("AddNotification"), {idOf(next), note});
+    send(next, QStringLiteral("AddNotification"), {idOf(next), note});
+}
+
+// Makes one request about the place i. Only the answer to the newest one about a place says what is there now:
+// once a reminder was taken back, or a new one took its place, nothing is owed for it any more.
+void Reminders::send(int i, const QString &method, const QVariantList &arguments)
+{
+    auto call = QDBusMessage::createMethodCall(kService, kPath, kInterface, method);
+    call.setArguments(arguments);
+    const int turn = ++m_turn;
+    m_asked[i] = turn;
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, i, turn](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        if (m_asked.value(i) != turn)
+            return;
+        m_asked.remove(i);
+        if (!QDBusPendingReply<>(*w).isError()) {
+            if (m_owed.remove(i))
+                keepOwed();
+        } else if (m_owed.contains(i) && !m_retry.isActive()) {
+            m_retry.start();
+        }
+    });
 }
 
 void Reminders::invoked(const QString &id, const QString &action, const QVariantList &)
@@ -140,9 +172,31 @@ void Reminders::invoked(const QString &id, const QString &action, const QVariant
         Q_EMIT opened();
 }
 
-// Takes the last account's reminders off the desktop, also those from before a restart.
+// Takes the last account's reminders off the desktop, also those from before a restart. It is written down first, so
+// that a desktop that does not answer now is asked again, also by the next start.
 void Reminders::clear()
 {
+    ++m_time;
     for (int i = 0; i < kKept; ++i)
-        portal(QStringLiteral("RemoveNotification"), {idOf(i)});
+        m_owed.insert(i);
+    keepOwed();
+    m_asked.clear(); // a reminder that is still on its way goes too
+    takeBack();
+}
+
+void Reminders::takeBack()
+{
+    const auto owed = m_owed;
+    for (const int i : owed) {
+        if (!m_asked.contains(i)) // or a newer one may be taking its place just now
+            send(i, QStringLiteral("RemoveNotification"), {idOf(i)});
+    }
+}
+
+void Reminders::keepOwed()
+{
+    QStringList names;
+    for (const int i : std::as_const(m_owed))
+        names << QString::number(i);
+    m_backend->setSetting(kOwed, names);
 }

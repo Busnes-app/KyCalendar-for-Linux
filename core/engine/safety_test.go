@@ -6,6 +6,7 @@ package engine
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -728,6 +729,96 @@ func TestARefusalHoldsAfterARestart(t *testing.T) {
 	call[any](t, e, "sync", nil)
 	if posts != 1 || e.status().Expired || len(e.status().Problems) != 1 || onDisk(t, e).Ended {
 		t.Errorf("after signing in: sent %d times, %+v", posts, e.status())
+	}
+}
+
+// A kept account opens, and its waiting changes go out, only when the server names that account's own user.
+func TestARecoveredSessionIsCheckedForItsAccount(t *testing.T) {
+	const me = `{"authenticated":true,"user":{"id":"%s"}}`
+	for name, c := range map[string]struct {
+		me    string
+		opens bool
+		ends  bool
+	}{
+		"the same user": {fmt.Sprintf(me, "id-sam"), true, false},
+		"another user":  {fmt.Sprintf(me, "id-alex"), false, true},
+		"nobody":        {`{"authenticated":false}`, false, true},
+		"no name":       {`{"authenticated":true}`, false, false},
+	} {
+		for _, asking := range []bool{true, false} { // before the copy opens, and after a lost CSRF token
+			var reads, posts int
+			read := func(r *http.Request) (*http.Response, error) { reads++; return reply(r, 200, "[]"), nil }
+			e := accountEngine(t, fake{
+				"GET /api/auth/me":   func(r *http.Request) (*http.Response, error) { return reply(r, 200, c.me, "ky_csrf=new; Path=/"), nil },
+				"GET /api/calendars": read, "GET /api/events": read,
+				"POST /api/calendars/c/events": func(r *http.Request) (*http.Response, error) {
+					if r.Header.Get(csrfHeader) != "new" {
+						return reply(r, 403, `{"code":"csrf_failed"}`), nil
+					}
+					posts++
+					return reply(r, 201, `{"uid":"srv","etag":"1"}`), nil
+				}})
+			writable(e)
+			e.state.Events = []Event{{CalendarID: "c", UID: "a", Title: "KEPT", Start: dateIn(1) + "T09:00:00Z", End: dateIn(1) + "T10:00:00Z"}}
+			call[any](t, e, "event.save", obj{"calendar": "c", "fields": timed("Unsent", 1, 9)})
+			if asking {
+				if err := e.store.forbid(); err != nil {
+					t.Fatal(err)
+				}
+				if e = restart(t, e); !e.status().Unconfirmed {
+					t.Fatal("the copy opened without being asked about")
+				}
+			}
+			_, _ = try[any](e, "sync", nil)
+			s := e.status()
+			if posts == 1 != c.opens || reads > 0 != c.opens || (s.Expired && !s.Unconfirmed) != c.ends || s.Pending == 0 != c.opens {
+				t.Errorf("%s, asking %v: sent %d, read %d, %+v", name, asking, posts, reads, s)
+			}
+			if !c.opens && (asking || c.ends) {
+				if _, err := try[any](e, "view", obj{"from": dateIn(1), "days": 1}); codeOf(err) != "signed_out" {
+					t.Errorf("%s, asking %v: the copy is open: %v", name, asking, err)
+				}
+			}
+			if !c.opens && len(onDisk(t, e).Outbox) != 1 {
+				t.Errorf("%s, asking %v: the unsent change is gone", name, asking)
+			}
+			if e = restart(t, e); c.ends && (!e.status().Expired || e.status().Unconfirmed) {
+				t.Errorf("%s, asking %v: open again after a restart", name, asking)
+			}
+		}
+	}
+}
+
+// A change a full server has no room for stays, the person hears why, and what makes room still goes out.
+func TestAFullServerHoldsUpNothingElse(t *testing.T) {
+	full, reads, puts, deletes := true, 0, 0, 0
+	at := dateIn(1)
+	list := `{"calendar_id":"c","uid":"%s","etag":"1","title":"%s","editable":true,"zone":"UTC","start":"` + at + `T09:00:00Z","end":"` + at + `T09:30:00Z","series_start":"` + at + `T09:00:00Z","series_end":"` + at + `T09:30:00Z"}`
+	e := accountEngine(t, fake{
+		"GET /api/events": func(r *http.Request) (*http.Response, error) {
+			reads++
+			return reply(r, 200, "["+fmt.Sprintf(list, "a", "Notes")+","+fmt.Sprintf(list, "b", "Old")+"]"), nil
+		},
+		"GET /api/calendars": says(200, `[{"id":"c","name":"Mine","role":"owner","components":["VEVENT"]}]`),
+		"PUT /api/events/c/a": func(r *http.Request) (*http.Response, error) {
+			if puts++; full {
+				return reply(r, 507, `{"code":"quota"}`), nil
+			}
+			return reply(r, 200, `{"etag":"2"}`), nil
+		},
+		"DELETE /api/events/c/b": func(r *http.Request) (*http.Response, error) { deletes++; return reply(r, 204, ""), nil },
+	})
+	call[any](t, e, "sync", nil)
+	save(t, e, obj{"calendar": "c", "uid": "a", "scope": "all"}, func(f *Fields) { f.Title = "Longer notes" })
+	call[any](t, e, "event.delete", obj{"calendar": "c", "uid": "b", "etag": "1"})
+	reads = 0
+	_, err := try[any](e, "sync", nil)
+	if s := e.status(); codeOf(err) != "quota" || puts != 1 || deletes != 1 || reads == 0 || s.Pending != 1 || s.Offline || len(s.Problems) != 0 {
+		t.Errorf("full: %v, %d puts, %d deletes, %d reads, %+v", err, puts, deletes, reads, s)
+	}
+	full = false
+	if call[any](t, e, "sync", nil); puts != 2 || e.status().Pending != 0 {
+		t.Errorf("with room again: %d puts, %+v", puts, e.status())
 	}
 }
 
