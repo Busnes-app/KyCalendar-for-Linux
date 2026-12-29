@@ -51,6 +51,10 @@ func TestServerAnOpenFormNeverOverwritesANewerVersion(t *testing.T) {
 	if len(st.Problems) != 1 || st.Problems[0].UID != ref["uid"] || st.Problems[0].Fields.Title != "By a" || st.Problems[0].Fields.Location != "Room 9" || title(a) != "By b" {
 		t.Fatalf("the same part: %+v %q", st.Problems, title(a))
 	}
+	// What it was before comes back with it, so that the form can tell what the person changed.
+	if b := st.Problems[0].Base; b == nil || b.Title != "By b" || b.Location != "Room 9" {
+		t.Fatalf("before the change: %+v", b)
+	}
 	// Opened again, it is an edit of the version that is there now.
 	call[any](t, a, "event.save", with(ref, "fields", st.Problems[0].Fields, "base", call[Form](t, a, "event.edit", ref)))
 	synced(t, a)
