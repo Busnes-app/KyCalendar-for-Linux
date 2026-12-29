@@ -1379,7 +1379,7 @@ func (e *Engine) reminders(p struct {
 			}
 		}
 	}
-	for _, t := range overlayTasks(e.state.Tasks, e.state.Outbox) {
+	for _, t := range e.currentTasks() {
 		if t.Status == "COMPLETED" || t.Status == "CANCELLED" {
 			continue
 		}
