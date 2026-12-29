@@ -1101,7 +1101,7 @@ func (e *Engine) saveEvent(p struct {
 	}
 	if p.Fields.Repeat.Freq == "custom" {
 		if base.Repeat.Freq != "custom" || p.Scope == "all" && p.Fields.AllDay != base.AllDay {
-			return nil, fail("custom_repeat", "This event repeats in its own way, which only stays while “All day” is unchanged.")
+			return nil, fail("custom_repeat", "This event has a custom repeat, which only stays while “All day” is unchanged.")
 		}
 	} else if _, err := newLocal(p.Calendar, p.UID, p.Fields, e.now()); err != nil {
 		return nil, err // the Calendar core refuses it, so the server would too

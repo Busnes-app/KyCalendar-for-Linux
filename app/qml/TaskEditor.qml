@@ -115,7 +115,7 @@ Sheet {
             visible: s.hasDue
             label: i18n("Repeat")
             options: Object.keys(s.rules).map(r => ({ value: r, label: U.repeats().find(x => x.value === s.rules[r]).label }))
-                     .concat(s.task?.rrule && !(s.task.rrule in s.rules) ? [{ value: s.task.rrule, label: i18n("In its own way (kept as it is)") }] : [])
+                     .concat(s.task?.rrule && !(s.task.rrule in s.rules) ? [{ value: s.task.rrule, label: i18n("Custom repeat") }] : [])
         }
         Pick {
             id: remind

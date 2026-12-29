@@ -280,6 +280,7 @@ type Problem struct {
 	Message  string      `json:"message"`
 	Calendar string      `json:"calendar"`
 	Fields   *Fields     `json:"fields,omitempty"`
+	Base     *Fields     `json:"base,omitempty"` // of a change to an event: what it was before
 	Guests   *[]string   `json:"guests,omitempty"`
 	Task     *TaskFields `json:"task,omitempty"`
 	UID      string      `json:"uid,omitempty"`

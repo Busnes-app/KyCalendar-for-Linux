@@ -18,6 +18,7 @@ Sheet {
     property string freq: ""
     property var weekdays: []
     property bool invited: false // someone else's meeting
+    property bool ruleGone: false // a new event in place of one with a custom repeat
     property int problem: 0
     property string before
     readonly property bool one: !!ref && ref.scope === "this"
@@ -43,7 +44,7 @@ Sheet {
         if (!f.title) name.input.forceActiveFocus()
     }
     function create(day, minutes) {
-        ref = null; base = null; theirs = null; problem = 0; invited = false
+        ref = null; base = null; theirs = null; problem = 0; invited = false; ruleGone = false
         if (!writable.length) { host.say(i18n("There is no calendar you can add events to.")); return }
         const d = new Date(day.getFullYear(), day.getMonth(), day.getDate())
         // Without a tapped time: the next whole hour today, or 9:00 on another day.
@@ -61,7 +62,7 @@ Sheet {
         App.call("event.edit", r, (ok, err) => {
             if (err) { host.say(err.message); return }
             invited = !!e.organizer && e.organizer !== App.status.email
-            ref = r; base = ok; theirs = null; calendar.value = e.calendar_id
+            ref = r; base = ok; theirs = null; ruleGone = false; calendar.value = e.calendar_id
             fill(ok, ok.guests)
         })
     }
@@ -72,15 +73,19 @@ Sheet {
         const r = { calendar: p.calendar, uid: p.uid, rid: p.rid ?? "", scope: p.scope || "all" }
         App.call("event.edit", r, (ok, err) => {
             if (err) { renew(p); return }
-            ref = r; base = ok; theirs = ok; problem = p.id; invited = false
+            ref = r; base = ok; theirs = ok; problem = p.id; invited = false; ruleGone = false
             calendar.value = p.calendar
-            fill(p.fields, p.guests ?? ok.guests)
+            // A repeat the person did not change is the one the event has now. Without what it was before, a
+            // custom one was not chosen here either.
+            const kept = U.sameRepeat(p.fields.repeat, p.base ? p.base.repeat : { freq: "custom" })
+            fill(Object.assign({}, p.fields, { repeat: kept ? ok.repeat : p.fields.repeat }), p.guests ?? ok.guests)
         })
     }
     function renew(p) {
         ref = null; base = null; theirs = null; problem = p.id; invited = false
+        ruleGone = p.fields.repeat?.freq === "custom"
         calendar.value = (writable.find(c => c.id === p.calendar) ?? writable[0])?.id
-        fill(Object.assign({}, p.fields, { repeat: p.fields.repeat?.freq === "custom" ? { freq: "" } : p.fields.repeat }), p.guests ?? [])
+        fill(Object.assign({}, p.fields, { repeat: ruleGone ? { freq: "" } : p.fields.repeat }), p.guests ?? [])
     }
     function move(start) { // moving the start keeps the length
         const end = U.moved(to, from, start)
@@ -95,7 +100,8 @@ Sheet {
             f.start = allDay ? U.ds(from) : U.iso(from)
             f.end = allDay ? U.ds(U.add(to, 1)) : U.iso(to)
         }
-        f.repeat = freq === "custom" ? form.repeat : freq === "weekly" && weekdays.length ? { freq: freq, weekdays: weekdays } : { freq: freq }
+        // "custom" stands for the rule as it is stored: this app never has its text and never writes one for it.
+        f.repeat = freq === "weekly" && weekdays.length ? { freq: freq, weekdays: weekdays } : { freq: freq }
         const p = Object.assign({ calendar: calendar.value, fields: f, base: base, problem: problem }, ref ?? {})
         const list = guests.text.split(/[\s,;]+/).filter(x => x)
         if (guests.visible) p.attendees = list
@@ -143,12 +149,18 @@ Sheet {
     When { objectName: "starts"; label: i18n("Starts"); date: s.from; onChanged: d => s.move(d) }
     When { objectName: "ends"; label: i18n("Ends"); date: s.to; onChanged: d => { s.to = d; s.timesTouched = true } }
     T { visible: !s.allDay && !!s.form.zone && s.form.zone !== App.status.zone; text: i18n("This event belongs to the time zone %1. The times here are yours.", s.form.zone ?? ""); color: Theme.inkMuted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+    Notice {
+        objectName: "event-rule-gone"
+        visible: s.ruleGone
+        kind: "warning"
+        text: i18n("This is saved as a new event, and the custom repeat cannot go with it. Choose how it repeats.")
+    }
     Pick {
         objectName: "event-repeat"
         visible: !s.one
         label: i18n("Repeat")
         value: s.freq
-        options: U.repeats().concat(s.form.repeat?.freq === "custom" ? [{ value: "custom", label: i18n("In its own way (kept as it is)") }] : [])
+        options: U.repeats().concat(s.base?.repeat?.freq === "custom" ? [{ value: "custom", label: i18n("Custom repeat") }] : [])
         onPicked: v => { s.freq = v; if (v === "weekly" && !s.weekdays.length) s.weekdays = [["SU", "MO", "TU", "WE", "TH", "FR", "SA"][s.from.getDay()]] }
     }
     RowLayout {
