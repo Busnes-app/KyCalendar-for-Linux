@@ -45,6 +45,9 @@ set_tests_properties(unit PROPERTIES ENVIRONMENT
 add_test(NAME metadata COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/metadata
   -DVERSION=${KY_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/metadata.cmake)
 
+# scripts/bundle.sh with stand-ins for flatpak: only a checked file gets the name.
+add_test(NAME bundle COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/bundle_test.sh)
+
 # Needs a private session bus, so scripts/desktop-test.sh runs it rather than ctest.
 add_executable(desktoptest desktoptest.cpp)
 target_link_libraries(desktoptest PRIVATE kycalapp Qt6::Test)

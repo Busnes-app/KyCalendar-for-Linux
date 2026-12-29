@@ -57,8 +57,12 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - Signing out deletes what may refuse first, the store last, and ends the server's session after that.
 - An ended session (`expired`) hides everything and is written down. A copy opens by a permission (`.ok`), not by the
   absence of a ban: no permission, or none for 30 days, and the server is asked first. No text claims a reason.
+- A yes from the server counts only when it names the account's own user (`sameUser`): before a kept copy opens and
+  before a request is sent again with a renewed session. Anybody else is "signed out", and the queue stays.
+- An error code counts only with the status the server gives it (`codeStatus`). A 5xx is never a no: the change
+  stays and is asked about again. A server without room is said, and holds up nothing else.
 - Reminders name nothing unless the setting `reminders/details` is on. They go with it, with the session and with
-  the account.
+  the account. What the desktop has not confirmed as taken back is written down (`reminders/owed`) and asked again.
 - Server text never reaches a message, a log or the store: `client.go` maps codes to our own words.
 - Every call gets an answer. Enter and the button share `Sheet.act()`. What cannot be read is counted.
 - What the server is certain to refuse is refused before anything is queued or sent.
@@ -77,7 +81,7 @@ scripts/dev.sh krotri                                # app build and tests in th
 KYCAL_SERVER=… scripts/dev.sh krotri                 # and the app against the real server
 SHOTS=<dir> scripts/dev.sh krotri -R ui              # screenshots; look at every one
 KYCAL_SERVER=… scripts/desktop-test.sh               # keyring and notifications, on a private D-Bus session
-scripts/bundle.sh out.flatpak
+scripts/bundle.sh out.flatpak                         # named only after it was read back; an older file goes first
 scripts/go-sources.py                                # after any change to core/go.mod
 ```
 

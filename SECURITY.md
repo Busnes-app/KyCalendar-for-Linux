@@ -47,11 +47,13 @@ Only the newest version gets fixes.
 - **An ended session closes the calendar,** also after a restart, until you sign in again. The copy opens
   only with a permission, which the server's yes gives for 30 days and its no takes away. When the disk keeps
   neither that nor the end of the session, the keyring does. Without the permission the server is asked before
-  anything shows. The server gives one answer for every reason, so the app names none. Changes not sent yet stay sealed on the
+  anything shows, and only a yes for the same user counts. The same is checked before a change is sent again with a
+  renewed session. The server gives one answer for every reason, so the app names none. Changes not sent yet stay sealed on the
   device until you sign in or sign out.
 - **Reminders** say only how soon something is ("Event in 10 minutes"), because a locked screen shows
   them too. Titles and places appear after you choose that in Settings. They leave the desktop when you
-  choose against it, when the session ends, and when you sign out.
+  choose against it, when the session ends, and when you sign out. When the desktop does not answer then, the app
+  asks again until it has, also after a restart.
 - **Your changes and other people's.** Every change names the version you were looking at. One made
   to a newer version is merged where different parts changed, and otherwise given back to you. The
   exception is a calendar's own name and colour, for which the server has no versions: the app looks
