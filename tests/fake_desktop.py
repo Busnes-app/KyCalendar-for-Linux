@@ -25,9 +25,11 @@ NODE = Gio.DBusNodeInfo.new_for_xml("""<node>
 <interface name="org.freedesktop.portal.Notification">
  <method name="AddNotification"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/></method>
  <method name="RemoveNotification"><arg type="s" direction="in"/></method>
- <!-- For the test: what the desktop shows now, and a click on the newest. -->
+ <!-- For the test: what the desktop shows now, and a click on the newest. The test asks through the keyring's
+      name, so also while the portal is "gone" from the bus, or "broken": there, and refusing everything. -->
  <method name="Shown"><arg type="as" direction="out"/></method>
  <method name="Click"/>
+ <method name="Portal"><arg type="s" direction="in"/></method>
 </interface>
 <interface name="org.freedesktop.portal.Background">
  <method name="RequestBackground"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
@@ -38,7 +40,7 @@ NODE = Gio.DBusNodeInfo.new_for_xml("""<node>
 ROOT = "/org/freedesktop/secrets"
 HOME = ROOT + "/aliases/default"
 PORTAL = "/org/freedesktop/portal/desktop"
-items, count, notes, asked = {}, 0, {}, []
+items, count, notes, asked, state, owner = {}, 0, {}, [], "", 0
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
@@ -82,8 +84,16 @@ def call(conn, sender, path, iface, method, args, inv):
 
 
 def notify(conn, sender, path, iface, method, args, inv):
+    global state, owner
     a = args.unpack()
-    if method == "AddNotification":
+    if method in ("AddNotification", "RemoveNotification") and state:
+        inv.return_dbus_error("org.freedesktop.portal.Error.Failed", "broken")
+        return
+    if method == "Portal":
+        if (state == "gone") != (a[0] == "gone"):
+            owner = own() if state == "gone" else Gio.bus_unown_name(owner)
+        state = a[0]
+    elif method == "AddNotification":
         notes[a[0]] = a[1]
     elif method == "RemoveNotification":
         notes.pop(a[0], None)
@@ -119,7 +129,13 @@ export(HOME, "Collection")
 export(ROOT + "/session/s1", "Session")
 bus.register_object(PORTAL, NODE.lookup_interface("org.freedesktop.portal.Notification"), notify, None, None)
 bus.register_object(PORTAL, NODE.lookup_interface("org.freedesktop.portal.Background"), background, None, None)
-Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, lambda *_: sys.exit(1))
+
+
+def own():
+    return Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, lambda *_: sys.exit(1))
+
+
+owner = own()
 loop = GLib.MainLoop()
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.secrets", 0, lambda *_: print("ready", flush=True), lambda *_: sys.exit(1))
 loop.run()

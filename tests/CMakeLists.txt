@@ -48,6 +48,9 @@ add_test(NAME metadata COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_SOURCE_DIR} -DO
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME package COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_app_test.py $<TARGET_FILE:${KY_EXECUTABLE}> ${KY_BRAND})
 
+# scripts/bundle.sh with stand-ins for flatpak: only a checked file gets the name.
+add_test(NAME bundle COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/bundle_test.sh)
+
 # Needs a private session bus, so scripts/desktop-test.sh runs it rather than ctest.
 add_executable(desktoptest desktoptest.cpp)
 target_link_libraries(desktoptest PRIVATE kycalapp Qt6::Test)

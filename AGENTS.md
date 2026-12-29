@@ -23,6 +23,7 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
   `packaging/app-id.json` is the one place for the IDs, and they never change. The binary, D-Bus name, keyring
   service, folders and file names follow from them in `packaging/brand/brand.cmake`. Nothing may be published
   before `scripts/check-app.py` has passed on the file; `scripts/bundle.sh` runs it and names the file after it passed.
+  It lets one program through, in no other folder a second, and one library: a new one is added there on purpose.
 - Secrets go to the Secret Service only. No keyring: keep the session in memory and say so. The
   secret never reaches QML, a log or a file: `Backend::call` refuses the account's own calls.
 - TLS floor (`core/engine/tls.go`): TLS 1.2, RSA 2048, P-256, system authorities, no redirects.
@@ -60,8 +61,12 @@ One Qt 6/QML app for desktops and phones, over a Go core. Keep this file short.
 - Signing out deletes what may refuse first, the store last, and ends the server's session after that.
 - An ended session (`expired`) hides everything and is written down. A copy opens by a permission (`.ok`), not by the
   absence of a ban: no permission, or none for 30 days, and the server is asked first. No text claims a reason.
+- A yes from the server counts only when it names the account's own user (`sameUser`): before a kept copy opens and
+  before a request is sent again with a renewed session. Anybody else is "signed out", and the queue stays.
+- An error code counts only with the status the server gives it (`codeStatus`). A 5xx is never a no: the change
+  stays and is asked about again. A server without room is said, and holds up nothing else.
 - Reminders name nothing unless the setting `reminders/details` is on. They go with it, with the session and with
-  the account.
+  the account. What the desktop has not confirmed as taken back is written down (`reminders/owed`) and asked again.
 - Server text never reaches a message, a log or the store: `client.go` maps codes to our own words.
 - Every call gets an answer. Enter and the button share `Sheet.act()`. What cannot be read is counted.
 - What the server is certain to refuse is refused before anything is queued or sent.

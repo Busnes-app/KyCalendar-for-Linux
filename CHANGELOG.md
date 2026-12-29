@@ -22,6 +22,8 @@ The first version.
   The questions wait in one place, and you may decide later.
 - A calendar copy that a newer version of the app wrote is left alone, and the app says so.
 - Entries that cannot be read and a sign-out that did not finish are said.
+- When the server has no room left, the app says so, keeps the change for later and goes on with the others.
+- Reminders leave the desktop when you sign out, also when it did not answer at that moment.
 - An ended session closes the calendar until you sign in again. Drafts and unsent changes are kept. After 30
   days without the server the app asks it once before it opens the copy.
 - Calendars and task lists: add, change, hide, delete; subscribe to a link; import CSV files.
