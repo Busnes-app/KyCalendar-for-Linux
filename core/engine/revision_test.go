@@ -221,6 +221,10 @@ func (f fake) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Path {
 	case "/api/events", "/api/calendars":
 		return reply(r, 200, "[]"), nil
+	case "/api/auth/me": // the session's own user, as signInAs names it
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			return reply(r, 200, `{"authenticated":true,"user":{"id":"id-`+strings.TrimPrefix(c.Value, "cookie-")+`"}}`, "ky_csrf=x; Path=/"), nil
+		}
 	}
 	return reply(r, 200, "{}"), nil
 }
@@ -252,7 +256,8 @@ func TestOnlyADefiniteNoTakesAChangeOutOfTheQueue(t *testing.T) {
 		"too many requests":     {says(429, "{}"), true},
 		"an ended session":      {says(401, "{}"), true},
 		"a lost CSRF token":     {says(403, `{"code":"csrf_failed"}`), true},
-		"no storage left":       {says(507, `{"code":"quota"}`), false},
+		"no storage left":       {says(507, `{"code":"quota"}`), true},
+		"too many calendars":    {says(409, `{"code":"quota"}`), false},
 		"a calendar now closed": {says(403, `{"error":"<b>SERVER WORDS</b>"}`), false},
 	} {
 		e := accountEngine(t, fake{"POST /api/calendars/c/events": c.answer})
