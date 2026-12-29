@@ -215,6 +215,133 @@ class UiTest : public QObject
     }
     void closeSheet() { click(QStringLiteral("sheet-close")); }
 
+    // The repeat rule in the only event with this title, as the stopped server has it in its file.
+    static QByteArray storedRule(const TestServer &server, const QByteArray &title)
+    {
+        QFile f(server.file());
+        if (!f.open(QIODevice::ReadOnly))
+            return "no file";
+        const auto all = f.readAll();
+        const auto at = all.indexOf("SUMMARY:" + title + "\r\n");
+        if (at < 0 || all.indexOf("SUMMARY:" + title + "\r\n", at + 1) >= 0)
+            return "not one event";
+        const auto from = all.lastIndexOf("BEGIN:VEVENT", at), to = all.indexOf("END:VEVENT", at);
+        const auto rule = all.indexOf("RRULE:", from);
+        return rule < 0 || rule > to ? QByteArray("none") : all.mid(rule + 6, all.indexOf("\r\n", rule) - rule - 6);
+    }
+    // A rule that the editor has no words for is named, stays as it was written when something else is changed, and
+    // goes only for another choice.
+    void aCustomRepeatStays(TestServer &server, const QJsonValue &calendar)
+    {
+        const auto idle = [&] {
+            return QTest::qWaitFor([&] {
+                if (!m_backend->syncing() && status("offline").toBool())
+                    m_backend->sync();
+                return !m_backend->syncing() && !status("offline").toBool() && status("pending").toInt() == 0;
+            }, 20000);
+        };
+        const auto again = [&] {
+            if (!server.serve())
+                return false;
+            m_backend->sync();
+            QTest::qWait(50);
+            return idle();
+        };
+        const auto repeat = [&] {
+            auto now = find(QStringLiteral("event-repeat"))->property("current");
+            if (now.metaType() == QMetaType::fromType<QJSValue>())
+                now = now.value<QJSValue>().toVariant();
+            return now.toMap()[QStringLiteral("label")].toString();
+        };
+        const auto open = [&](const char *row) {
+            click(QString::fromLatin1(row));
+            click(QStringLiteral("event-edit"));
+            click(QStringLiteral("option-all"));
+            QTRY_VERIFY(find(QStringLiteral("event-name")));
+        };
+        const auto today = QDate::currentDate();
+        const QJsonObject weekly{{QStringLiteral("freq"), QStringLiteral("weekly")}, {QStringLiteral("weekdays"), QJsonArray{QStringLiteral("MO"), QStringLiteral("TU"), QStringLiteral("WE"), QStringLiteral("TH"), QStringLiteral("FR")}}};
+        ask(QStringLiteral("event.save"), {{QStringLiteral("calendar"), calendar}, {QStringLiteral("fields"), QJsonObject{{QStringLiteral("title"), QStringLiteral("Board")}, {QStringLiteral("all_day"), true},
+            {QStringLiteral("start"), today.toString(Qt::ISODate)}, {QStringLiteral("end"), today.addDays(1).toString(Qt::ISODate)}, {QStringLiteral("repeat"), weekly}}}});
+        m_backend->sync();
+        QVERIFY(idle());
+        // No way in takes such a rule from outside: it is put into the server's file, in place of one just as long.
+        const QByteArray preset = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", rule = "COUNT=100;FREQ=DAILY;INTERVAL=02";
+        QCOMPARE(rule.size(), preset.size());
+        QVERIFY(server.quit());
+        QCOMPARE(storedRule(server, "Board"), preset);
+        {
+            QFile f(server.file());
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            const auto at = f.readAll().indexOf("RRULE:" + preset);
+            QVERIFY(at > 0 && f.seek(at + 6) && f.write(rule) == rule.size());
+        }
+        QVERIFY(again());
+
+        open("row-Board");
+        QCOMPARE(repeat(), QStringLiteral("Custom repeat"));
+        shot(QStringLiteral("editor-custom-phone-light"));
+        type(QStringLiteral("event-name"), QStringLiteral("Board meeting"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(find(QStringLiteral("row-Board meeting")));
+        QVERIFY(idle());
+        QVERIFY(server.quit());
+        QCOMPARE(storedRule(server, "Board meeting"), rule);
+        QVERIFY(again());
+
+        // Another choice taken back is no choice.
+        open("row-Board meeting");
+        click(QStringLiteral("event-repeat-button"));
+        click(QStringLiteral("option-monthly"));
+        click(QStringLiteral("event-repeat-button"));
+        click(QStringLiteral("option-custom"));
+        QCOMPARE(repeat(), QStringLiteral("Custom repeat"));
+        type(QStringLiteral("event-place"), QStringLiteral("Room 2"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        QVERIFY(idle());
+        QVERIFY(server.quit());
+        QCOMPARE(storedRule(server, "Board meeting"), rule);
+        QVERIFY(again());
+
+        // A refused change comes back: with the rule the event has now, unless the person chose another repeat.
+        const auto view = ask(QStringLiteral("view"), {{QStringLiteral("from"), today.toString(Qt::ISODate)}, {QStringLiteral("days"), 1}}).toObject()[QLatin1String("days")].toArray()[0].toObject()[QLatin1String("all_day")].toArray();
+        QJsonObject board;
+        for (const auto &e : view)
+            if (e.toObject()[QLatin1String("title")].toString() == QLatin1String("Board meeting"))
+                board = e.toObject();
+        const auto form = ask(QStringLiteral("event.edit"), {{QStringLiteral("calendar"), calendar}, {QStringLiteral("uid"), board[QLatin1String("uid")]}, {QStringLiteral("scope"), QStringLiteral("all")}}).toObject();
+        const auto refused = [&](const char *was, const char *now, bool there) {
+            const auto with = [&](const char *freq) { auto f = form; f[QLatin1String("repeat")] = QJsonObject{{QStringLiteral("freq"), QString::fromLatin1(freq)}}; return f; };
+            QVariantMap p{{QStringLiteral("id"), 0}, {QStringLiteral("kind"), QStringLiteral("event.update")}, {QStringLiteral("calendar"), calendar.toVariant()},
+                {QStringLiteral("fields"), with(now).toVariantMap()}, {QStringLiteral("base"), with(was).toVariantMap()}};
+            if (there)
+                p[QStringLiteral("uid")] = board[QLatin1String("uid")].toVariant();
+            QMetaObject::invokeMethod(find(QStringLiteral("account")), "reopen", Q_ARG(QVariant, p));
+            if (!QTest::qWaitFor([&] { return find(QStringLiteral("event-name")); }))
+                return QStringLiteral("not opened");
+            settle();
+            const auto shows = repeat() + (find(QStringLiteral("event-rule-gone")) ? QStringLiteral(", said") : QString());
+            closeSheet();
+            return QTest::qWaitFor([&] { return !find(QStringLiteral("event-name")); }) ? shows : QStringLiteral("not closed");
+        };
+        QCOMPARE(refused("weekly", "weekly", true), QStringLiteral("Custom repeat"));
+        QCOMPARE(refused("custom", "custom", true), QStringLiteral("Custom repeat"));
+        QCOMPARE(refused("weekly", "monthly", true), QStringLiteral("Monthly"));
+        QCOMPARE(refused("custom", "custom", false), QStringLiteral("Never, said"));
+        QCOMPARE(refused("weekly", "monthly", false), QStringLiteral("Monthly"));
+
+        open("row-Board meeting");
+        click(QStringLiteral("event-repeat-button"));
+        click(QStringLiteral("option-yearly"));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        QVERIFY(idle());
+        QVERIFY(server.quit());
+        QCOMPARE(storedRule(server, "Board meeting"), QByteArray("FREQ=YEARLY"));
+        QVERIFY(again());
+    }
+
 private Q_SLOTS:
     void initTestCase()
     {
@@ -1043,6 +1170,10 @@ private Q_SLOTS:
         click(QStringLiteral("sheet-action"));
         QTRY_VERIFY_WITH_TIMEOUT(find(QStringLiteral("row-Mine")) && !m_backend->syncing() && status("pending").toInt() == 0 && status("problems").toList().isEmpty(), 20000);
         QVERIFY(!find(QStringLiteral("row-Changed elsewhere")));
+
+        aCustomRepeatStays(server, event[QLatin1String("calendar_id")]);
+        if (QTest::currentTestFailed())
+            return;
 
         // Without the server the app goes on, and says what waits.
         server.stop();

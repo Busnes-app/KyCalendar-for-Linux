@@ -303,7 +303,7 @@ func (e *Engine) problem(op Op, rest []Op, err error) Problem {
 	p := Problem{ID: e.state.id(), Kind: op.Kind, Title: op.Title, Message: message.Msg, Calendar: op.Calendar,
 		Fields: op.Fields, Guests: op.Attendees, Task: op.Task}
 	if code := codeOf(err); (code == "conflict" || code == "unclear") && strings.HasSuffix(op.Kind, ".update") {
-		p.UID, p.RID, p.Scope = op.UID, op.RID, op.Scope
+		p.UID, p.RID, p.Scope, p.Base = op.UID, op.RID, op.Scope, op.Base
 	}
 	p.Unclear = codeOf(err) == "unclear"
 	if strings.HasSuffix(op.Kind, ".create") {

@@ -90,9 +90,12 @@ function repeats() {
     return [{ value: "", label: i18n("Never") }, { value: "daily", label: i18n("Daily") }, { value: "weekly", label: i18n("Weekly") },
             { value: "monthly", label: i18n("Monthly") }, { value: "yearly", label: i18n("Yearly") }]
 }
+function sameRepeat(a, b) {
+    return (a?.freq ?? "") === (b?.freq ?? "") && (a?.weekdays ?? []).join() === (b?.weekdays ?? []).join()
+}
 function repeatText(r) {
     if (!r || !r.freq) return ""
-    if (r.freq === "custom") return i18n("Repeats in its own way")
+    if (r.freq === "custom") return i18n("Custom repeat")
     let text = repeats().find(x => x.value === r.freq)?.label ?? ""
     if (r.weekdays && r.weekdays.length)
         text = i18nc("Weekly on Mon, Wed", "%1 on %2", text, weekdays().filter(w => r.weekdays.includes(w.code)).map(w => Qt.locale().standaloneDayName(w.day, 1)).join(", "))

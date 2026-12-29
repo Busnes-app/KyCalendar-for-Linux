@@ -83,6 +83,11 @@ struct TestServer {
         }, 10000);
         if (!listens)
             return false;
+        return serve();
+    }
+    // Starts the server itself; the HTTPS in front stays through a restart.
+    bool serve()
+    {
         process.setEnvironment(env);
         process.setStandardOutputFile(QProcess::nullDevice());
         process.setStandardErrorFile(QProcess::nullDevice());
@@ -96,6 +101,13 @@ struct TestServer {
         }
         return false;
     }
+    // Ends the server as a restart does: afterwards everything is in its database file.
+    bool quit()
+    {
+        process.terminate();
+        return process.waitForFinished() && process.exitStatus() == QProcess::NormalExit;
+    }
+    QString file() const { return home.filePath(QStringLiteral("kycalendar.db")); }
     void stop()
     {
         process.kill();

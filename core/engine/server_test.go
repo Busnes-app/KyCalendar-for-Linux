@@ -5,6 +5,7 @@ package engine
 // either brand's build.
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/x509"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ type server struct {
 	cmd     *exec.Cmd
 	env     []string
 	bin     string
+	dir     string // its data
 }
 
 const firstPassword, password = "First-Pass-Phrase-1", "Second-Pass-Phrase-2"
@@ -84,12 +87,12 @@ func startServer(t *testing.T, extraEnv ...string) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{bin: bin, origin: "https://" + front.Addr().String(), backend: fmt.Sprintf("http://%s:%d", host, port), roots: x509.NewCertPool()}
+	s := &server{bin: bin, origin: "https://" + front.Addr().String(), backend: fmt.Sprintf("http://%s:%d", host, port), roots: x509.NewCertPool(), dir: privateDir(t)}
 	s.roots.AddCert(cert.Leaf)
 	target, _ := url.Parse(s.backend)
 	go func() { _ = tlsfront.Serve(front, cert, target) }()
 	t.Cleanup(func() { front.Close() })
-	s.env = append([]string{"PATH=/usr/bin", "HOME=" + privateDir(t), "KY_DATA_DIR=" + privateDir(t), fmt.Sprintf("KY_PORT=%d", port),
+	s.env = append([]string{"PATH=/usr/bin", "HOME=" + privateDir(t), "KY_DATA_DIR=" + s.dir, fmt.Sprintf("KY_PORT=%d", port),
 		"KY_HOST=" + host, "KY_APP_URL=" + s.origin, "PUSH_RELAY_URL=", "APNS_RELAY_URL=", "KY_SSO_ENABLED=false"}, extraEnv...)
 	for _, u := range []string{"sam", "alex"} {
 		c := exec.Command(bin, "create-user", "-username", u)
@@ -120,6 +123,15 @@ func (s *server) start(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("the server did not start:\n%s", log.String())
+}
+
+// quit ends the server as a restart does: everything is in its database file afterwards.
+func (s *server) quit(t *testing.T) {
+	t.Helper()
+	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.cmd.Wait()
 }
 
 func (s *server) stop() { _ = s.cmd.Process.Kill(); _ = s.cmd.Wait() }
@@ -499,4 +511,104 @@ func TestServerDaysOutsideTheWindow(t *testing.T) {
 	if got := titles(call[viewAnswer](t, e, "view", month).Days); !has(got, dateIn(500)+" Far, renamed") {
 		t.Fatalf("renamed: %v", got)
 	}
+}
+
+// The server gives no client the text of a repeat rule outside the presets, so the app cannot show it. It must still be
+// there, as it was written, after another part of the event was changed.
+func TestServerKeepsARuleThatCannotBeShown(t *testing.T) {
+	s := startServer(t)
+	e := s.device(t, "sam")
+	f := timed("Board", 1, 9)
+	f["repeat"] = obj{"freq": "weekly", "weekdays": []string{"MO", "TU", "WE", "TH", "FR"}}
+	cal := calendarOf(t, e, "VEVENT")
+	call[any](t, e, "event.save", obj{"calendar": cal, "fields": f})
+	synced(t, e)
+	// No way in takes such a rule from outside, so it is put into the server's file, in place of one just as long.
+	const preset, rule = "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "RRULE:COUNT=100;FREQ=DAILY;INTERVAL=02"
+	s.quit(t)
+	file := filepath.Join(s.dir, "kycalendar.db")
+	data, err := os.ReadFile(file)
+	if err != nil || len(preset) != len(rule) || bytes.Count(data, []byte(preset)) != 1 {
+		t.Fatalf("%v, %d and %d bytes, %d times in the file", err, len(preset), len(rule), bytes.Count(data, []byte(preset)))
+	}
+	if err := os.WriteFile(file, bytes.Replace(data, []byte(preset), []byte(rule), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.start(t)
+	synced(t, e)
+	stored := func() string { return strings.Join(rules(exported(t, e)), "|") }
+	want := strings.TrimPrefix(rule, "RRULE:")
+	if got := stored(); got != want {
+		t.Fatalf("before the change: %q", got)
+	}
+	find := func() Segment {
+		t.Helper()
+		v := call[viewAnswer](t, e, "view", obj{"from": dateIn(1), "days": 1})
+		if len(v.Days) != 1 || len(v.Days[0].Timed) != 1 {
+			t.Fatalf("%+v", v.Days)
+		}
+		return v.Days[0].Timed[0]
+	}
+	ev := find()
+	if ev.Repeat.Freq != "custom" {
+		t.Fatalf("shown as %+v", ev.Repeat)
+	}
+	ref := obj{"calendar": cal, "uid": ev.UID, "scope": "all"}
+	for _, change := range []func(*Fields){
+		func(f *Fields) { f.Title = "Board meeting" },
+		func(f *Fields) { f.Location, f.Description = "Room 2", "Bring the minutes" },
+		func(f *Fields) { f.End = strings.Replace(f.End, ":30:", ":45:", 1) },
+		func(f *Fields) { f.Start = strings.Replace(f.Start, ":00:00", ":15:00", 1) },
+	} {
+		save(t, e, ref, change)
+		synced(t, e)
+		if got := stored(); got != want {
+			t.Fatalf("after %+v: %q", find(), got)
+		}
+	}
+	if ev := find(); ev.Title != "Board meeting" || ev.Location != "Room 2" || ev.StartMin%60 != 15 || ev.EndMin%60 != 45 || ev.Repeat.Freq != "custom" {
+		t.Fatalf("%+v", ev)
+	}
+	// Only another choice takes its place.
+	save(t, e, ref, func(f *Fields) { f.Repeat = Repeat{Freq: "monthly"} })
+	synced(t, e)
+	if got := stored(); got != "FREQ=MONTHLY" {
+		t.Fatalf("after another repeat: %q", got)
+	}
+}
+
+// exported is what the server has stored for the signed-in account, as its own export writes it.
+func exported(t *testing.T, e *Engine) []byte {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, e.session.Origin+"/api/export", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: e.session.Cookie})
+	r, err := e.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	data, err := io.ReadAll(r.Body)
+	if err != nil || r.StatusCode != http.StatusOK {
+		t.Fatalf("%s: %v", r.Status, err)
+	}
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	for _, f := range z.File {
+		in, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := io.ReadAll(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(append(out, part...), '\n')
+	}
+	return out
 }
