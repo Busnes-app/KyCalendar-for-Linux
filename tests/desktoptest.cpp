@@ -6,6 +6,8 @@
 #include "SecretStore.h"
 #include "testserver.h"
 
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QJsonObject>
@@ -180,6 +182,7 @@ private Q_SLOTS:
         QCOMPARE(b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(), 20);
         b.setSetting(QStringLiteral("reminders/next"), 0);
         desktop.call(QStringLiteral("Portal"), QString());
+        QTRY_VERIFY(QDBusConnection::sessionBus().interface()->isServiceRegistered(QStringLiteral("org.freedesktop.portal.Desktop")));
         reminders.show(QStringLiteral("Event in 10 minutes"), {});
         QTRY_COMPARE(shown(), QStringLiteral("Event in 10 minutes|"));
         QTest::qWait(1500); // the next try takes the rest and leaves this one
@@ -189,22 +192,40 @@ private Q_SLOTS:
         QTRY_COMPARE(shown(), QString());
     }
 
-    // The desktop has not answered for this one yet when it has to go again.
+    // The desktop has not answered for this one yet when it has to go again, and its answer says nothing
+    // about that.
+    void aReminderOnItsWayGoesToo_data()
+    {
+        QTest::addColumn<QString>("outage"); // it begins between the two requests
+        QTest::newRow("no outage") << QString();
+        QTest::newRow("broken") << QStringLiteral("broken");
+    }
     void aReminderOnItsWayGoesToo()
     {
+        QFETCH(QString, outage);
         if (qEnvironmentVariableIsSet("NO_KEYRING"))
             QSKIP("no desktop stand-in in this run");
-        QDBusInterface desktop(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        QDBusInterface desktop(QStringLiteral("org.freedesktop.secrets"), QStringLiteral("/org/freedesktop/portal/desktop"), QStringLiteral("org.freedesktop.portal.Notification"));
+        const auto shown = [&] { return QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value().join(QLatin1Char('\n')); };
+        const auto back = qScopeGuard([&] { desktop.call(QStringLiteral("Portal"), QString()); });
         QTemporaryDir dir;
         QSettings settings(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         SecretStore secrets;
         Backend b(dir.filePath(QStringLiteral("data")), &secrets, &settings);
         b.setSetting(QStringLiteral("reminders/details"), true);
-        Reminders reminders(&b, nullptr, 3600'000);
+        Reminders reminders(&b, nullptr, 1000);
         reminders.show(QStringLiteral("Oncology"), {});
+        desktop.asyncCall(QStringLiteral("Portal"), outage);
         b.setSetting(QStringLiteral("reminders/details"), false);
-        QTRY_COMPARE(b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(), 0);
-        QCOMPARE(QDBusReply<QStringList>(desktop.call(QStringLiteral("Shown"))).value(), QStringList());
+        const auto owed = [&] { return b.setting(QStringLiteral("reminders/owed"), QStringList()).toStringList().size(); };
+        if (!outage.isEmpty()) {
+            QTest::qWait(300);
+            QCOMPARE(shown(), QStringLiteral("Oncology|"));
+            QCOMPARE(owed(), 20);
+            desktop.call(QStringLiteral("Portal"), QString());
+        }
+        QTRY_COMPARE(owed(), 0);
+        QCOMPARE(shown(), QString());
     }
 
     // What the desktop is given, and so what a locked screen can show: how soon. The rest only after a yes.
