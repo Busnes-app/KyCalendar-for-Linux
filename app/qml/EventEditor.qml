@@ -83,8 +83,8 @@ Sheet {
         fill(Object.assign({}, p.fields, { repeat: p.fields.repeat?.freq === "custom" ? { freq: "" } : p.fields.repeat }), p.guests ?? [])
     }
     function move(start) { // moving the start keeps the length
-        const by = start.getTime() - from.getTime()
-        from = start; to = new Date(to.getTime() + by); timesTouched = true
+        const end = U.moved(to, from, start)
+        from = start; to = end; timesTouched = true
     }
     function at(d, h, m) { return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) }
     function save() {
