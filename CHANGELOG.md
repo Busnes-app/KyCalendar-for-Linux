@@ -8,6 +8,7 @@ The first version.
   phone shows three days of the week at a time; events at the same time stay readable.
 - Sign in to a self-hosted server, in Krotri Calendar too. The app shows which server you are on.
 - Events with repeats, guests and notes; change or delete one of a series or all of it.
+- A repeat that the app cannot show is called “Custom repeat”. It stays exactly as it is until you choose another.
 - Tasks with due dates, steps, priorities, repeats and reminders.
 - Invitations: answer yes, maybe or no.
 - Reminders as desktop notifications, with the window closed too if you allow it. They say how soon and
