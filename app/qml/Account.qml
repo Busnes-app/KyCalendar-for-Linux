@@ -17,6 +17,8 @@ Item {
     property string section: "calendar"
     // A form holds something that is not saved, also while an ended session hides it.
     readonly property bool unsaved: eventEditor.dirty || taskEditor.dirty
+    // A new form must not take the place of one that is open.
+    readonly property bool covered: [eventSheet, eventEditor, taskEditor, calendarSheet, unclearSheet].some(s => s.visible || s.held)
     signal said(string text)
 
     function newEvent(date, minutes) { eventEditor.create(date, minutes) }
@@ -101,6 +103,6 @@ Item {
     CalendarSheet { id: calendarSheet; objectName: "calendar-sheet"; host: a }
     UnclearSheet { id: unclearSheet; objectName: "unclear-sheet"; host: a }
 
-    Shortcut { enabled: a.visible; sequences: [StandardKey.New]; onActivated: a.section === "tasks" ? a.newTask(null) : a.newEvent(page.date, -1) }
+    Shortcut { enabled: a.visible && !a.covered; sequences: [StandardKey.New]; onActivated: a.section === "tasks" ? a.newTask(null) : a.newEvent(page.date, -1) }
     Shortcut { enabled: a.visible; sequences: [StandardKey.Refresh]; onActivated: App.sync() }
 }

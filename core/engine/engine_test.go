@@ -242,6 +242,14 @@ func TestRemindersFireOnce(t *testing.T) {
 	if a := alerts(10); len(a) != 0 {
 		t.Fatalf("again: %+v", a)
 	}
+	// A task brings its own reminder, in the demo too: due at 18:00, an hour before.
+	now = time.Date(2026, 12, 23, 17, 0, 10, 0, time.UTC)
+	if a := alerts(-1); len(a) != 1 || a[0].Kind != "task" || a[0].Title != "Water the plants" {
+		t.Fatalf("an hour before the task: %+v", a)
+	}
+	if a := alerts(-1); len(a) != 0 {
+		t.Fatalf("the task again: %+v", a)
+	}
 	now = time.Date(2026, 12, 24, 9, 0, 10, 0, time.UTC)
 	if a := alerts(10); len(a) != 1 || a[0].Title != "Public holiday" {
 		t.Fatalf("all-day morning: %+v", a)
