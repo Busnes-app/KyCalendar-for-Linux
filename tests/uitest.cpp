@@ -321,13 +321,16 @@ class UiTest : public QObject
             if (!QTest::qWaitFor([&] { return find(QStringLiteral("event-name")); }))
                 return QStringLiteral("not opened");
             settle();
-            const auto shows = repeat() + (find(QStringLiteral("event-rule-gone")) ? QStringLiteral(", said") : QString());
+            auto options = find(QStringLiteral("event-repeat"))->property("options");
+            if (options.metaType() == QMetaType::fromType<QJSValue>())
+                options = options.value<QJSValue>().toVariant();
+            const auto shows = repeat() + (options.toList().size() == 6 ? QStringLiteral(", custom offered") : QString()) + (find(QStringLiteral("event-rule-gone")) ? QStringLiteral(", said") : QString());
             closeSheet();
             return QTest::qWaitFor([&] { return !find(QStringLiteral("event-name")); }) ? shows : QStringLiteral("not closed");
         };
-        QCOMPARE(refused("weekly", "weekly", true), QStringLiteral("Custom repeat"));
-        QCOMPARE(refused("custom", "custom", true), QStringLiteral("Custom repeat"));
-        QCOMPARE(refused("weekly", "monthly", true), QStringLiteral("Monthly"));
+        QCOMPARE(refused("weekly", "weekly", true), QStringLiteral("Custom repeat, custom offered"));
+        QCOMPARE(refused("custom", "custom", true), QStringLiteral("Custom repeat, custom offered"));
+        QCOMPARE(refused("weekly", "monthly", true), QStringLiteral("Monthly, custom offered"));
         QCOMPARE(refused("custom", "custom", false), QStringLiteral("Never, said"));
         QCOMPARE(refused("weekly", "monthly", false), QStringLiteral("Monthly"));
 
