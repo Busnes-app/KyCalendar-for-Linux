@@ -116,8 +116,8 @@ void Reminders::check()
     if (!open())
         return; // also while signing out, when the engine may still know the account
     const int lead = m_backend->setting(QStringLiteral("reminders/lead"), 10).toInt();
-    m_backend->run(QStringLiteral("reminders"), {{QStringLiteral("lead"), lead}}, [this, of = m_time](const QJsonObject &a) {
-        if (of != m_time || !open())
+    m_backend->run(QStringLiteral("reminders"), {{QStringLiteral("lead"), lead}}, [this](const QJsonObject &a) {
+        if (!open()) // the session ended meanwhile; an answer for a closed account never gets here (Backend::leaveAccount)
             return;
         const auto alerts = a[QLatin1String("ok")].toArray();
         for (const auto &v : alerts) {
@@ -176,7 +176,6 @@ void Reminders::invoked(const QString &id, const QString &action, const QVariant
 // that a desktop that does not answer now is asked again, also by the next start.
 void Reminders::clear()
 {
-    ++m_time;
     for (int i = 0; i < kKept; ++i)
         m_owed.insert(i);
     keepOwed();
