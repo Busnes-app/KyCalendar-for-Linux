@@ -43,6 +43,5 @@ private:
     QSet<int> m_owed; // the places on the desktop that must be empty and may not be: also a setting
     QHash<int, int> m_asked; // the newest unanswered request about a place
     int m_turn = 0;
-    int m_time = 0; // counts how often the account was closed: a reminder asked for before that is not shown
     std::optional<bool> m_open; // unknown until the app is ready
 };
