@@ -544,12 +544,18 @@ msgstr ""
 msgid "This event belongs to the time zone %1. The times here are yours."
 msgstr ""
 
+#: app/qml/EventEditor.qml
+msgid ""
+"This is saved as a new event, and the custom repeat cannot go with it. Choose "
+"how it repeats."
+msgstr ""
+
 #: app/qml/EventEditor.qml app/qml/TaskEditor.qml
 msgid "Repeat"
 msgstr ""
 
-#: app/qml/EventEditor.qml app/qml/TaskEditor.qml
-msgid "In its own way (kept as it is)"
+#: app/qml/EventEditor.qml app/qml/TaskEditor.qml app/qml/Util.js
+msgid "Custom repeat"
 msgstr ""
 
 #: app/qml/EventEditor.qml
@@ -1355,10 +1361,6 @@ msgstr ""
 
 #: app/qml/Util.js
 msgid "Yearly"
-msgstr ""
-
-#: app/qml/Util.js
-msgid "Repeats in its own way"
 msgstr ""
 
 #: app/qml/Util.js
