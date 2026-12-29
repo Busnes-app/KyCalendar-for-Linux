@@ -2,7 +2,9 @@
 """scripts/check-app.py lets the right package through and no other: check_app_test.py <the built program> <brand>"""
 import importlib.util
 import json
+import struct
 import sys
+import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -21,6 +23,13 @@ def made(template, brand):
     return text.replace("@KY_APP_ID@", i).replace("@KY_BRAND_NAME@", name).replace("@KY_EXECUTABLE@", command).replace("@CMAKE_INSTALL_FULL_BINDIR@", "/app/bin").encode()
 
 
+def elf(kind, start):
+    return b"\x7fELF\2\1".ljust(16, b"\0") + struct.pack("<HHIQ", kind, 62, 1, start)
+
+
+KEYCHAIN = "files/lib/libqt6keychain.so"
+
+
 def package(brand):
     """A right one, around a program that holds what a built one does."""
     i, vendor, domain, command, name = APPS[brand]
@@ -32,13 +41,28 @@ def package(brand):
         f"export/share/icons/hicolor/scalable/apps/{i}.svg": b"<svg/>",
         f"export/share/metainfo/{i}.metainfo.xml": f"<component>\n  <id>{i}</id>\n  <name>{name}</name>\n</component>\n".encode(),
         f"files/bin/{command}": f"\0{i}\0KY-APP-IDENTITY{identity}\0KY-CORE-BRAND{{{brand}}}\nbuild\t-buildmode=c-archive{tags}\nbuild\t-trimpath=true\n".encode(),
-        "files/lib/libqt6keychain.so.1": b"\x7fELF",
+        f"{KEYCHAIN}.0.18.0": elf(3, 0),
+        f"{KEYCHAIN}.1": b"libqt6keychain.so.0.18.0",
+        KEYCHAIN: b"libqt6keychain.so.1",
         "metadata": f"[Application]\nname={i}\nruntime=org.kde.Platform/x86_64/6.11\nsdk=org.kde.Sdk/x86_64/6.11\ncommand={command}\n\n"
                     "[Context]\nshared=ipc;network;\nsockets=fallback-x11;wayland;\ndevices=dri;\nfilesystems=xdg-config/kdeglobals:ro;\n\n"
                     "[Session Bus Policy]\ncom.canonical.AppMenu.Registrar=talk\norg.kde.kconfig.notify=talk\norg.kde.KGlobalSettings=talk\norg.freedesktop.secrets=talk\n\n"
                     f"[Extension {i}.Debug]\ndirectory=lib/debug\nautodelete=true\nno-autodownload=true\n\n[Build]\nbuilt-extensions={i}.Debug;\n".encode(),
-    }}
+    }, "marked": {f"files/bin/{command}", f"{KEYCHAIN}.0.18.0"}, "links": {f"{KEYCHAIN}.1", KEYCHAIN}}
 
+
+# What a real folder says about its files.
+with tempfile.TemporaryDirectory() as folder:
+    helper = Path(folder, "files/libexec/helper")
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(b"x")
+    helper.chmod(0o755)
+    (helper.parent / "words").write_bytes(b"y")
+    (helper.parent / "link").symlink_to("/usr/bin/sh")
+    (helper.parent / "folder").symlink_to("/usr/bin")
+    assert app.read(Path(folder)) == {
+        "files": {"files/libexec/helper": b"x", "files/libexec/words": b"y", "files/libexec/link": b"/usr/bin/sh", "files/libexec/folder": b"/usr/bin"},
+        "marked": {"files/libexec/helper"}, "links": {"files/libexec/link", "files/libexec/folder"}}, app.read(Path(folder))
 
 built, brand_built = Path(sys.argv[1]).read_bytes(), sys.argv[2]
 for brand, other in (("krotri", "ky"), ("ky", "krotri")):
@@ -53,6 +77,12 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
 
     def with_file(p, content):
         return {"files": {**right["files"], p: content}}
+
+    def marked(p, content):
+        return {**with_file(p, content), "marked": right["marked"] | {p}}
+
+    def link(p, to):
+        return {**with_file(p, to), "links": right["links"] | {p}}
 
     def edit(p, old, new):
         old, new = old.encode(), new.encode()
@@ -81,6 +111,16 @@ for brand, other in (("krotri", "ky"), ("ky", "krotri")):
         ("a library that names it", with_file("files/lib/libother.so", oi.encode()), f"names {oi}"),
         ("a folder of it", with_file(f"files/share/{oi}/x", b""), f"names {oi}"),
         ("another program next to it", with_file("files/bin/helper", b""), "its programs"),
+        ("a program in libexec", marked("files/libexec/helper", b""), "its programs"),
+        ("one that is not marked as such", with_file("files/libexec/helper", elf(3, 4096)), "its programs"),
+        ("one that always sits at the same address", with_file("files/share/data", elf(2, 4096)), "its programs"),
+        ("a script", with_file("files/share/helper.txt", b"#!/bin/sh\n"), "its programs"),
+        ("one the desktop gets", marked("export/share/helper", b""), "its programs"),
+        ("a link to one", link("files/libexec/helper", b"/usr/bin/sh"), "its programs"),
+        ("another library", with_file("files/lib/libother.so", elf(3, 0)), "its programs"),
+        ("a program under the library's name", with_file(f"{KEYCHAIN}.0.18.0", elf(3, 4096)), "its programs"),
+        ("a script under it", with_file(f"{KEYCHAIN}.0.18.0", b"#!/bin/sh\n"), "its programs"),
+        ("the library's name leading elsewhere", link(f"{KEYCHAIN}.1", b"../libexec/helper"), "its programs"),
         ("no program", {"files": {p: b for p, b in right["files"].items() if p != path}}, "its programs"),
         ("the other ID", {"refs": theirs["refs"]}, "it installs"),
         ("two apps", {"refs": right["refs"] + theirs["refs"]}, "it installs"),

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = {"krotri": "krotri-calendar", "ky": "kycalendar"}
+LIBRARY = re.compile(r"files/lib/libqt6keychain\.so(\.\d+)*")  # the one library in the package
 # What org.kde.Platform gives every app that runs on it.
 RUNTIME = {
     ("Context", "filesystems"): {"xdg-config/kdeglobals:ro"},
@@ -56,8 +58,19 @@ def permissions(manifest):
     return want
 
 
-def wrong(brand, refs, files):
-    """Everything about a package that is not this brand's app. `files` has every path in it with its content."""
+def can_run(path, content, marked, links):
+    """Whether something in the package is a program, or leads to one: by its mark, its content or being a link."""
+    if path in links:  # the library's shorter names, and no other link
+        return not (LIBRARY.fullmatch(path) and LIBRARY.fullmatch(f"files/lib/{content.decode('utf-8', 'replace')}"))
+    if LIBRARY.fullmatch(path) and content[:6] == b"\x7fELF\2\1" and len(content) >= 32:
+        kind, start = struct.unpack_from("<H6xQ", content, 16)
+        return kind != 3 or start != 0  # a shared object with no place to start
+    return path in marked or content[:4] == b"\x7fELF" or content[:2] == b"#!"
+
+
+def wrong(brand, refs, files, marked, links):
+    """Everything about a package that is not this brand's app. `files` has every path in it with its content,
+    `marked` the files that are marked as programs, and `links` the paths whose content is where they lead."""
     ids = json.loads((ROOT / "packaging/app-id.json").read_text())
     info = json.loads((ROOT / "packaging/brand" / {"ky": "brand.json", "krotri": "brand-krotri.json"}[brand]).read_text())
     manifest = (ROOT / "packaging/flatpak.yaml").read_text()
@@ -90,8 +103,8 @@ def wrong(brand, refs, files):
     same("its D-Bus service", text(service), ours("app.service.in"))
     same("its store entry", re.findall(r"^  <(?:id|name)>(.*)</", text(store), re.M), [app_id, name])
 
-    # The program itself: what it was built to be.
-    same("its programs", sorted(p for p in files if p.startswith("files/bin/")), [f"files/bin/{command}"])
+    # The program itself: what it was built to be. No other one in any folder.
+    same("its programs", sorted(p for p, b in files.items() if p.startswith("files/bin/") or can_run(p, b, marked, links)), [f"files/bin/{command}"])
     program = files.get(f"files/bin/{command}", b"")
     top, vendor, short = app_id.split(".")
     identity = {"id": app_id, "vendor": f"{top}.{vendor}", "name": short, "domain": f"{vendor}.{top}", "program": command, "product": name}
@@ -148,15 +161,23 @@ def unpack(path, work):
     if not shutil.which("ostree"):
         tool = ["flatpak", "run", f"--filesystem={work}", "--command=ostree", "org.flatpak.Builder"]
     run(*tool, f"--repo={repo}", "checkout", "--user-mode", refs[0], tree)
-    files = {}
+    return {"refs": refs, **read(tree)}
+
+
+def read(tree):
+    files, marked, links = {}, set(), set()
     for folder, dirs, names in os.walk(tree):
         for p in (Path(folder, n) for n in dirs + names):
+            path = str(p.relative_to(tree))
             if p.is_symlink():  # where it leads, never what is there
-                files[str(p.relative_to(tree))] = os.fsencode(os.readlink(p))
+                files[path] = os.fsencode(os.readlink(p))
+                links.add(path)
             elif p.is_file():
                 content = p.read_bytes()
-                files[str(p.relative_to(tree))] = gzip.decompress(content) if p.suffix == ".gz" else content
-    return {"refs": refs, "files": files}
+                files[path] = gzip.decompress(content) if p.suffix == ".gz" else content
+                if p.stat().st_mode & 0o111:
+                    marked.add(path)
+    return {"files": files, "marked": marked, "links": links}
 
 
 def main(brand, paths):
