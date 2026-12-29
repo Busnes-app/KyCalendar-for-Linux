@@ -84,8 +84,8 @@ func (e *Engine) sync(none) (any, error) {
 	if err == nil {
 		err = e.push(ctx, api)
 	}
-	if err == nil {
-		err = e.pull(ctx, api)
+	if full := err; err == nil || codeOf(err) == "quota" { // a full server can still be read
+		err = cmp.Or(e.pull(ctx, api), full)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -95,8 +95,11 @@ func (e *Engine) sync(none) (any, error) {
 	return e.statusLocked(), nil
 }
 
-// ask opens a kept account when the server says yes to its session.
+// ask opens a kept account when the server says yes to its session, and that it is this account's.
 func (e *Engine) ask(ctx context.Context, api *client) error {
+	if _, err := api.sameUser(ctx); err != nil {
+		return err
+	}
 	if _, _, err := e.readCalendars(ctx, api); err != nil {
 		return err
 	}
@@ -124,6 +127,9 @@ func (e *Engine) heard(ctx context.Context, err error) error {
 		// down: after a restart nothing opens either. The work that waits stays.
 		e.refuse()
 		return nil
+	case codeOf(err) == "quota": // it was reached, and only the person can make room
+		e.offline = false
+		return err
 	case retryable(err):
 		e.offline = true
 		return nil
@@ -131,14 +137,20 @@ func (e *Engine) heard(ctx context.Context, err error) error {
 	return err
 }
 
+// push sends what waits. A change the server has no room for stays in the queue for the next time, and does not
+// hold up the others: one of them may be the delete that makes room.
 func (e *Engine) push(ctx context.Context, api *client) error {
+	var full error
+	later := map[int64]bool{}
 	for {
-		op, err := e.next(api)
+		op, err := e.next(api, later)
 		if op == nil {
-			return err
+			return cmp.Or(err, full)
 		}
 		uid, etag, err := e.send(ctx, api, op)
-		if err := e.settle(api, *op, uid, etag, err); err != nil {
+		if err := e.settle(api, *op, uid, etag, err); codeOf(err) == "quota" {
+			full, later[op.ID] = err, true
+		} else if err != nil {
 			return err
 		}
 	}
@@ -149,8 +161,8 @@ func (e *Engine) push(ctx context.Context, api *client) error {
 const settleTime = time.Minute
 
 // next is a copy of the outbox's first change that can be sent, or nil when there is none. A new item whose
-// first try is unclear waits, and with it whatever builds on it; the rest goes on.
-func (e *Engine) next(api *client) (*Op, error) {
+// first try is unclear waits, as do those in later, and with it whatever builds on it; the rest goes on.
+func (e *Engine) next(api *client, later map[int64]bool) (*Op, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.speaksFor(api) {
@@ -159,7 +171,7 @@ func (e *Engine) next(api *client) (*Op, error) {
 	now, held := e.now(), map[[2]string]bool{}
 	for _, op := range e.state.Outbox {
 		since := now.Sub(op.Sent)
-		waits := op.Ask != nil || op.creates() && op.Uncertain && op.Done == nil && since >= 0 && since < settleTime
+		waits := later[op.ID] || op.Ask != nil || op.creates() && op.Uncertain && op.Done == nil && since >= 0 && since < settleTime
 		if op.Task != nil && op.Task.Parent != nil {
 			waits = waits || held[[2]string{op.Calendar, *op.Task.Parent}]
 		}
