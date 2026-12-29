@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -398,6 +400,43 @@ func TestCustomRepeatIsKept(t *testing.T) {
 	if _, err := try[any](e, "event.save", with(ref, "fields", f, "base", base)); codeOf(err) != "custom_repeat" {
 		t.Fatalf("all-day switch on a custom rule: %v", err)
 	}
+}
+
+// Of a rule that the editor cannot show, this app knows only that it is there. Another change must leave it as
+// it was written, and another repeat takes its place.
+func TestARuleThatCannotBeShownStays(t *testing.T) {
+	e := demoEngine(t)
+	f := obj{"title": "Board", "start": "2026-12-22T09:00:00Z", "end": "2026-12-22T10:00:00Z", "zone": "Europe/London", "repeat": obj{"freq": "monthly"}}
+	uid := call[map[string]string](t, e, "event.save", obj{"calendar": "demo-work", "fields": f})["uid"]
+	l, err := e.demo.get(eventRef{Calendar: "demo-work", UID: uid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rule = "BYDAY=4TU;FREQ=MONTHLY;COUNT=7"
+	l.skeleton, l.master.Repeat = bytes.Replace(l.skeleton, []byte("RRULE:FREQ=MONTHLY"), []byte("RRULE:"+rule), 1), Repeat{Freq: "custom"}
+	if got := rules(l.skeleton); len(got) != 1 || got[0] != rule {
+		t.Fatalf("the rule was not put in: %q", got)
+	}
+	ref := obj{"calendar": "demo-work", "uid": uid, "scope": "all"}
+	save(t, e, ref, func(f *Fields) { f.Title, f.Location = "Board meeting", "Room 2" })
+	if got := rules(l.skeleton); len(got) != 1 || got[0] != rule {
+		t.Errorf("after another title: %q", got)
+	}
+	if got := titles(call[viewAnswer](t, e, "view", obj{"from": "2027-01-26", "days": 1}).Days); !has(got, "2027-01-26 Board meeting") {
+		t.Errorf("the fourth Tuesday in January: %v", got)
+	}
+	save(t, e, ref, func(f *Fields) { f.Repeat = Repeat{Freq: "yearly"} })
+	if got := rules(l.skeleton); len(got) != 1 || got[0] != "FREQ=YEARLY" {
+		t.Errorf("after another repeat: %q", got)
+	}
+}
+
+// rules are the repeat rules in an iCalendar text, as written.
+func rules(ics []byte) (out []string) {
+	for _, m := range regexp.MustCompile(`(?m)^RRULE:(.*?)\r?$`).FindAllSubmatch(ics, -1) {
+		out = append(out, string(m[1]))
+	}
+	return out
 }
 
 func TestDeletingAnUnsentEventSendsNothing(t *testing.T) {
