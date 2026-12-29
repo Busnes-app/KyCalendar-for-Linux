@@ -22,6 +22,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
+#include <array>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -749,6 +750,88 @@ private Q_SLOTS:
         QTRY_VERIFY(find(QStringLiteral("task-name")) && find(QStringLiteral("task-name"))->property("text").toString().isEmpty());
         closeSheet();
         QTRY_VERIFY(find(QStringLiteral("task-Plan the winter trip")));
+    }
+
+    // The keys for a new event or task do nothing while a sheet is open: what is being written there stays.
+    void theNewKeysLeaveAnOpenSheetAlone()
+    {
+        size(1280, 800);
+        demo();
+        const auto keys = [&] { QTest::keyClick(m_window, Qt::Key_N, Qt::ControlModifier); settle(); };
+        const auto text = [&](const char *field) { auto *f = find(QString::fromLatin1(field)); return f ? f->property("text").toString() : QStringLiteral("not shown"); };
+        for (const auto &[page, field, action] : {std::array{"nav-calendar", "event-name", "event"}, std::array{"nav-tasks", "task-name", "task"}}) {
+            click(QString::fromLatin1(page));
+            keys();
+            QVERIFY2(find(QString::fromLatin1(field)), action); // without a sheet they open one
+            type(QString::fromLatin1(field), QStringLiteral("Half written"));
+            keys();
+            QCOMPARE(text(field), QStringLiteral("Half written"));
+            closeSheet();
+            click(QStringLiteral("confirm-action")); // still something to ask about
+            QTRY_VERIFY(!find(QString::fromLatin1(field)));
+        }
+        // An event that is only looked at stays in front too.
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("segment-agenda"));
+        click(QStringLiteral("row-Team sync"));
+        QTRY_VERIFY(find(QStringLiteral("event-edit")));
+        keys();
+        QVERIFY(find(QStringLiteral("event-edit")) && !find(QStringLiteral("event-name")));
+        closeSheet();
+        keys();
+        QVERIFY(find(QStringLiteral("event-name")));
+        closeSheet();
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+    }
+
+    // Another first day moves the last one by as many days, also over a night when the clock changes.
+    void aMoveKeepsTheTimeOfDay_data()
+    {
+        QTest::addColumn<bool>("allDay");
+        QTest::addColumn<QDateTime>("start");
+        QTest::addColumn<QDateTime>("end");
+        QTest::addColumn<int>("days");
+        QTest::addColumn<QDateTime>("moved");
+        const auto at = [](const char *t) { return QDateTime::fromString(QString::fromLatin1(t), Qt::ISODate); };
+        // In London the clock goes forward on 28 March 2027 and back on 31 October 2027.
+        QTest::newRow("timed, forward") << false << at("2027-03-26T10:00") << at("2027-03-27T12:00") << 1 << at("2027-03-28T12:00");
+        QTest::newRow("timed, back") << false << at("2027-10-29T10:00") << at("2027-10-30T12:00") << 1 << at("2027-10-31T12:00");
+        QTest::newRow("all day, forward") << true << at("2027-03-26T00:00") << at("2027-03-28T00:00") << 1 << at("2027-03-29T00:00");
+        QTest::newRow("all day, forward and earlier") << true << at("2027-03-28T00:00") << at("2027-03-29T00:00") << -1 << at("2027-03-28T00:00");
+        QTest::newRow("all day, back") << true << at("2027-10-30T00:00") << at("2027-10-31T00:00") << 1 << at("2027-11-01T00:00");
+        QTest::newRow("the hour that comes twice") << false << at("2027-10-31T00:30:00Z") << at("2027-10-31T01:15:00Z") << 1 << at("2027-11-01T02:15");
+    }
+    void aMoveKeepsTheTimeOfDay()
+    {
+        QFETCH(bool, allDay);
+        QFETCH(QDateTime, start);
+        QFETCH(QDateTime, end);
+        QFETCH(int, days);
+        QFETCH(QDateTime, moved);
+        QCOMPARE(QTimeZone::systemTimeZoneId(), QByteArray("Europe/London"));
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("fab"));
+        const auto name = QStringLiteral("Moved ") + QString::fromLatin1(QTest::currentDataTag());
+        type(QStringLiteral("event-name"), name);
+        if (allDay)
+            click(QStringLiteral("all-day"));
+        const auto set = [&](const char *row, const QDateTime &t) { QMetaObject::invokeMethod(find(QString::fromLatin1(row)), "changed", Q_ARG(QVariant, t.toLocalTime())); };
+        const auto shows = [&](const char *row) { return find(QString::fromLatin1(row))->property("date").toDateTime().toLocalTime().toString(Qt::ISODate); };
+        set("starts", start);
+        set("ends", end);
+        // As a tap in the month of "Starts" does it.
+        QMetaObject::invokeMethod(find(QStringLiteral("starts-date")), "picked", Q_ARG(QVariant, start.toLocalTime().date().addDays(days).startOfDay()));
+        settle();
+        QCOMPARE(shows("ends"), moved.toString(Qt::ISODate));
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        // What was saved ends on that day and not the day after.
+        const auto on = [&](const QDate &d) { return QString::fromUtf8(QJsonDocument(ask(QStringLiteral("view"), {{QStringLiteral("from"), d.toString(Qt::ISODate)}, {QStringLiteral("days"), 1}, {QStringLiteral("min_minutes"), 30}}).toObject()).toJson()).contains(name); };
+        QVERIFY(on(start.toLocalTime().date().addDays(days)));
+        QVERIFY(on(moved.date()));
+        QVERIFY(!on(moved.date().addDays(1)));
     }
 
     void themesFollowTheBrand()

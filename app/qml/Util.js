@@ -3,6 +3,14 @@ function pad(n) { return (n < 10 ? "0" : "") + n }
 function day(s) { const p = s.split("-"); return new Date(+p[0], p[1] - 1, +p[2]) }
 function ds(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) }
 function add(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes()) }
+// The end of what now starts at `to` and not at `from`. The clock on the wall counts, so days stay whole when
+// it changes in between. Only where that would leave nothing, in an hour that comes twice, the length counts.
+function moved(end, from, to) {
+    const wall = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes())
+    const w = new Date(wall(end) + wall(to) - wall(from))
+    const out = new Date(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), w.getUTCHours(), w.getUTCMinutes())
+    return out <= to && end > from ? new Date(to.getTime() + end.getTime() - from.getTime()) : out
+}
 function isDay(s) { return s.length === 10 }
 function parse(s) { return isDay(s) ? day(s) : new Date(s) }
 function iso(d) {
