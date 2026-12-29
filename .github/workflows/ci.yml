@@ -1,0 +1,44 @@
+# No secret is needed: every source is public, and nothing is published from here.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request: # whatever its base, so that each step of a stack is tested
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    name: core (${{ matrix.brand }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { brand: krotri, tags: krotri }
+          - { brand: ky, tags: "" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Format, vet and pinned modules
+        working-directory: core
+        env:
+          TAGS: ${{ matrix.tags }}
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet -tags "$TAGS" ./...
+          go mod tidy -diff
+          go mod verify
+      - name: Tests
+        working-directory: core
+        env:
+          TAGS: ${{ matrix.tags }}
+        run: go test -race -tags "$TAGS" ./...
