@@ -74,6 +74,7 @@ void UnitTest::realServer()
         QVERIFY(refused("signin", {{QStringLiteral("origin"), origin}, {QStringLiteral("username"), QStringLiteral("sam")},
             {QStringLiteral("password"), QStringLiteral("Second-Pass-Phrase-2")}, {QStringLiteral("persist"), true}}));
         QVERIFY(refused("memory_only", {}) && refused("signout", {}) && refused("init", {}));
+        QVERIFY(refused("leaving", {{QStringLiteral("on"), false}}) && refused("refusal", {}));
         const auto said = js.globalObject().property(QStringLiteral("said")).toString() + QString::fromUtf8(QJsonDocument::fromVariant(b.status()).toJson());
         const auto inSettings = [&](const QByteArray &needle) {
             settings.sync();
@@ -108,6 +109,34 @@ void UnitTest::realServer()
         QVERIFY(QDir(data).exists());
         QVERIFY(!filesHold("Kept secret"));
         QVERIFY(!QFile(settings.fileName()).exists() || ![&] { QFile f(settings.fileName()); return f.open(QIODevice::ReadOnly) && f.readAll().contains("cookie"); }());
+    }
+    {
+        // A newer version of the app wrote the copy. It is left alone, and nobody signs in over it.
+        QString path;
+        QByteArray whole;
+        for (const auto &info : QDir(data).entryInfoList(QDir::Files | QDir::Hidden))
+            if (QFile f(info.filePath()); f.open(QIODevice::ReadOnly) && f.peek(8) == "KYLCAL1\n") {
+                path = info.filePath();
+                whole = f.readAll();
+            }
+        QVERIFY(!path.isEmpty());
+        const auto put = [&](const QByteArray &bytes) { QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.flush(); };
+        auto newer = whole;
+        newer[6] = '2';
+        QVERIFY(put(newer));
+        const auto secret = keyring.kept;
+        Backend b(data, &keyring, &settings);
+        b.start();
+        QTRY_VERIFY(b.ready());
+        QVERIFY(!b.blocked().isEmpty() && !b.status()[QStringLiteral("signed_in")].toBool());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly) && f.readAll() == newer && keyring.kept == secret);
+        // The app was updated.
+        QVERIFY(put(whole));
+        b.retry();
+        QTRY_VERIFY(b.ready() && b.status()[QStringLiteral("signed_in")].toBool());
+        QCOMPARE(b.blocked(), QString());
+        QTRY_VERIFY(!b.syncing());
     }
     {
         // The next start: signed in from the keyring, offline copy opened with its key.
@@ -247,8 +276,17 @@ void UnitTest::realServer()
         QVERIFY(writes(true));
         if (killed) {
             Backend next(data, &keyring, &settings);
+            // The disk does not let the copy go: signing out is not finished, and nobody is told that it is.
+            const auto secret = keyring.kept;
+            QVERIFY(writes(false));
             next.start();
+            QTRY_VERIFY(next.ready());
+            QVERIFY(writes(true));
+            QVERIFY(!next.blocked().isEmpty() && !next.status()[QStringLiteral("signed_in")].toBool());
+            QVERIFY(keyring.kept == secret && QDir(data).exists(QStringLiteral("leaving")));
+            next.retry();
             QTRY_VERIFY(next.ready() && keyring.kept.isEmpty() && QDir(data).isEmpty());
+            QCOMPARE(next.blocked(), QString());
             QVERIFY(!next.status()[QStringLiteral("signed_in")].toBool());
             continue;
         }
@@ -256,17 +294,26 @@ void UnitTest::realServer()
         QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool());
         QVERIFY(b.blocked().isEmpty() && !b.status()[QStringLiteral("memory_only")].toBool() && !QDir(data).exists(QStringLiteral("leaving")));
         QTRY_VERIFY(!b.syncing());
-        // Signed in again, and out before the keyring has the new secret: its answer opens nothing.
-        keyring.hold = true;
-        QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
-        QSignalSpy trouble(&b, &Backend::trouble);
-        b.signOut();
-        QTRY_VERIFY(!b.ready());
-        QTest::qWait(300);
-        keyring.release();
-        QTRY_VERIFY(b.ready());
-        QVERIFY(keyring.kept.isEmpty() && QDir(data).isEmpty() && !b.status()[QStringLiteral("signed_in")].toBool());
-        QCOMPARE(trouble.size(), 0);
+        // Signed in again, and out before the keyring has answered: whether it took the new secret or not, its answer
+        // opens nothing and says nothing.
+        for (const bool takes : {true, false}) {
+            if (!takes) {
+                QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+                QTRY_VERIFY(b.status()[QStringLiteral("signed_in")].toBool() && !b.syncing());
+            }
+            keyring.hold = true;
+            QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
+            QSignalSpy trouble(&b, &Backend::trouble);
+            b.signOut();
+            QTRY_VERIFY(!b.ready());
+            QTest::qWait(300);
+            keyring.writable = takes;
+            keyring.release();
+            QTRY_VERIFY(b.ready());
+            keyring.writable = true;
+            QVERIFY(keyring.kept.isEmpty() && QDir(data).isEmpty() && !b.status()[QStringLiteral("signed_in")].toBool());
+            QCOMPARE(trouble.size(), 0);
+        }
         // The server ends the session, and the disk takes no word of it: the keyring does.
         QVERIFY(signIn(b, "Second-Pass-Phrase-2", ""));
         QTRY_VERIFY(!b.syncing() && b.status()[QStringLiteral("calendars")].toList().size() > 0);
