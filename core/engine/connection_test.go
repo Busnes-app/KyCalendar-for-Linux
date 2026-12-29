@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -192,7 +193,10 @@ func TestServerTextIsNeverPassedOn(t *testing.T) {
 	}{
 		{403, "", "forbidden"}, {403, words, "forbidden"}, {404, "", "not_found"}, {400, "", "invalid"}, {422, "quite_new", "invalid"}, {409, "", "refused"},
 		{401, "session_revoked", "signed_out"}, {429, "", "rate_limited"}, {500, "", "unavailable"}, {503, "unavailable", "unavailable"}, {302, "", "redirect"},
-		{507, "quota", "quota"}, {429, "invite_limit", "invite_limit"}, {412, "conflict", "conflict"}, {403, "csrf_failed", "csrf_failed"},
+		{507, "quota", "quota"}, {409, "quota", "quota"}, {429, "invite_limit", "invite_limit"}, {412, "conflict", "conflict"}, {403, "csrf_failed", "csrf_failed"},
+		// A code with a status it never comes with is not one.
+		{500, "quota", "unavailable"}, {502, "csrf_failed", "unavailable"}, {500, "invite_limit", "unavailable"}, {503, "conflict", "unavailable"},
+		{500, "not_found", "unavailable"}, {503, "signed_out", "unavailable"}, {400, "csrf_failed", "invalid"}, {404, "quota", "not_found"}, {302, "conflict", "redirect"},
 	} {
 		raw, _ := json.Marshal(map[string]string{"error": words, "code": c.code})
 		got := answerError(c.status, raw)
@@ -206,10 +210,11 @@ func TestServerTextIsNeverPassedOn(t *testing.T) {
 func TestRefusedIsADefiniteNo(t *testing.T) {
 	for want, answers := range map[bool][]error{
 		true: {answerError(400, nil), answerError(403, nil), answerError(404, nil), answerError(412, nil), fail("conflict", ""), fail("internal", ""),
-			answerError(507, []byte(`{"code":"quota"}`)), answerError(429, []byte(`{"code":"invite_limit"}`))},
+			answerError(409, []byte(`{"code":"quota"}`)), answerError(429, []byte(`{"code":"invite_limit"}`))},
 		false: {answerError(302, nil), answerError(401, nil), answerError(408, nil), answerError(429, nil), answerError(500, nil), answerError(503, nil), fail("offline", ""),
 			fail("bad_certificate", ""), fail("weak_certificate", ""), &Error{Status: 200, Code: "bad_response"}, &Error{Status: 200, Code: "too_large"},
-			answerError(403, []byte(`{"code":"csrf_failed"}`)), answerError(403, []byte(`{"code":"password_change_required"}`))},
+			answerError(403, []byte(`{"code":"csrf_failed"}`)), answerError(403, []byte(`{"code":"password_change_required"}`)),
+			answerError(507, []byte(`{"code":"quota"}`)), answerError(500, []byte(`{"code":"invite_limit"}`))},
 	} {
 		for _, err := range answers {
 			if refused(err) != want {
@@ -218,6 +223,58 @@ func TestRefusedIsADefiniteNo(t *testing.T) {
 			if want && retryable(err) {
 				t.Errorf("%+v is refused and tried again", err)
 			}
+		}
+	}
+}
+
+// After a 5xx nobody knows what came of the request, whatever code the answer carries.
+func TestServerErrorAnswersStayOpen(t *testing.T) {
+	for code := range messages {
+		for _, status := range []int{500, 502, 503, 504, 507} {
+			err := answerError(status, mustJSON(map[string]string{"code": code}))
+			if !err.sent || refused(err) || !retryable(err) {
+				t.Errorf("%d %q: sent %v, refused %v, retryable %v", status, code, err.sent, refused(err), retryable(err))
+			}
+		}
+	}
+	for code := range codeStatus {
+		if messages[code] == "" {
+			t.Errorf("%q has no words", code)
+		}
+	}
+}
+
+// A lost CSRF token is renewed and the request sent again only when the session is still the account's.
+func TestARenewedSessionIsTheAccounts(t *testing.T) {
+	const me = `{"authenticated":true,"user":{"id":"%s"}}`
+	for name, c := range map[string]struct {
+		refusal     int
+		me          string
+		want        string
+		posts, asks int
+	}{
+		"the same user":    {403, fmt.Sprintf(me, "1"), "", 2, 1},
+		"another user":     {403, fmt.Sprintf(me, "2"), "signed_out", 1, 1},
+		"nobody":           {403, `{"authenticated":false}`, "signed_out", 1, 1},
+		"no name":          {403, `{"authenticated":true}`, "bad_response", 1, 1},
+		"a server's error": {502, fmt.Sprintf(me, "1"), "unavailable", 1, 0},
+	} {
+		posts, asks, renewed := 0, 0, 0
+		api := &client{origin: "https://cal.example", session: &Session{UserID: "1", Cookie: "s", CSRF: "old"}, renewed: func(string) { renewed++ },
+			http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/api/auth/me" {
+					asks++
+					return reply(r, 200, c.me, "ky_csrf=new; Path=/"), nil
+				}
+				if posts++; r.Header.Get(csrfHeader) != "new" {
+					return reply(r, c.refusal, `{"code":"csrf_failed"}`), nil
+				}
+				return reply(r, 200, "{}"), nil
+			})}}
+		_, err := api.do(t.Context(), http.MethodPost, "/api/calendars", nil, "", struct{}{}, nil)
+		taken := api.session.CSRF == "new" && renewed == 1
+		if codeOf(err) != c.want || posts != c.posts || asks != c.asks || taken != (c.want == "") || refused(err) && err != nil {
+			t.Errorf("%s: %v, sent %d times, asked %d times, token taken %v", name, err, posts, asks, taken)
 		}
 	}
 }
