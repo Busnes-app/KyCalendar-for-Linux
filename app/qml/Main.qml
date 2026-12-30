@@ -17,7 +17,7 @@ C.ApplicationWindow {
     readonly property bool shut: signedIn && !!App.status.expired
     onShutChanged: if (shut) toast.close()
 
-    function say(text) { toast.text = text; toast.open() }
+    function say(text) { toast.text = text; toast.open(); hide.restart() } // also when one is shown already
 
     Loader {
         anchors.fill: parent

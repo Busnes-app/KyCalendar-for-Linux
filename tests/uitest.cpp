@@ -723,6 +723,15 @@ private Q_SLOTS:
         size(360, 720);
         demo();
         click(QStringLiteral("nav-calendar"));
+        // Every icon button's tooltip: its label can be a calendar's name.
+        int tips = 0;
+        walk(m_window->contentItem(), [&](QQuickItem *i) {
+            if (auto *tip = i->findChild<QObject *>(QStringLiteral("tip"), Qt::FindDirectChildrenOnly)) {
+                ++tips;
+                QCOMPARE(tip->property("contentItem").value<QObject *>()->property("textFormat").toInt(), int(Qt::PlainText));
+            }
+        });
+        QVERIFY(tips > 0);
         auto *account = find(QStringLiteral("account"));
         const auto shows = [&](const char *url) {
             const QVariantMap event{{QStringLiteral("title"), QStringLiteral("<b>Bold</b> <img src='https://x.example/a.png'>")}, {QStringLiteral("description"), QStringLiteral("<a href='https://x.example'>here</a>")},
