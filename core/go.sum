@@ -1,3 +1,13 @@
+github.com/Busnes-app/ky-primitives v0.14.0 h1:l5T8YRCxZ75Tg0n8HFRsvWWYEDejzczK3BFS8sYZPtA=
+github.com/Busnes-app/ky-primitives v0.14.0/go.mod h1:3yvQSesgFSMrOioSwVIQq00IUhKCbbRKTf8vEsOLlo4=
+github.com/Busnes-app/kycalendar v0.6.2-0.20261222141312-2a57a5232cd4 h1:CJr+8hE+fEZTM7GVSVM7+OONo9wVEpFOXj87cDeGi8E=
+github.com/Busnes-app/kycalendar v0.6.2-0.20261222141312-2a57a5232cd4/go.mod h1:+7WyI2/1J25sEGSfop+U394YdYAkFEhlzRMrRfafA/k=
+github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723 h1:p8cDduDfznI5LDWxHDRD2B7b6y2TlFRVV4i5xzKq4xk=
+github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723/go.mod h1:BEksegNspIkjCQfmzWgsgbu6KdeJ/4LwUZs7DMBzjzw=
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+github.com/teambition/rrule-go v1.8.2 h1:lIjpjvWTj9fFUZCmuoVDrKVOtdiyzbzc93qTmRVe/J8=
+github.com/teambition/rrule-go v1.8.2/go.mod h1:Ieq5AbrKGciP1V//Wq8ktsTXwSwJHDD5mD/wLBGl3p4=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
 golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
