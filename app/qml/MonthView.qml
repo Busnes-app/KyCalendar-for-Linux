@@ -55,7 +55,7 @@ GridLayout {
                     readonly property bool on: modelData.date === m.chosen
                     readonly property var all: modelData.all_day.concat(modelData.timed)
                     readonly property int room: Math.max(0, Math.floor((height - 34) / 24))
-                    readonly property int listed: all.length > room ? room - 1 : all.length
+                    readonly property int listed: all.length > room ? Math.max(0, room - 1) : all.length
                     objectName: "cell-" + modelData.date
                     x: (index % 7) * cells.width / 7
                     y: Math.floor(index / 7) * cells.contentHeight / 6

@@ -14,9 +14,21 @@ Tpl.Button {
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     Accessible.name: label
-    C.ToolTip.text: label
-    C.ToolTip.visible: hovered && !down
-    C.ToolTip.delay: 700
+    // Its own tooltip: the stock one guesses the format, and a label can be a calendar's name from the server.
+    C.ToolTip {
+        id: tip
+        objectName: "tip"
+        text: b.label
+        visible: b.hovered && !b.down
+        delay: 700
+        contentItem: Text {
+            text: tip.text
+            font: tip.font
+            wrapMode: Text.Wrap
+            color: tip.palette.toolTipText
+            textFormat: Text.PlainText
+        }
+    }
     background: Rectangle {
         radius: 10
         color: b.down || b.hovered ? Theme.panelHover : "transparent"
