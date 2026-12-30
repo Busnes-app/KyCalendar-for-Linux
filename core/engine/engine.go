@@ -43,15 +43,15 @@ type Engine struct {
 	lost    bool // that the session ended could not be written down
 	leaving bool // the note says that this account is being left, or has not arrived yet
 	offline bool
-	saveErr bool                // the last change is not on the disk
-	unsure  bool                // it is there, and the disk reported an error: nothing more is written before a check
-	extra   map[string]Month    // months outside the window, kept in memory only
-	own     map[version]version // what this device's own changes made of each version
-	sending int64               // the queued change on the wire, 0 for none
-	seen    time.Time           // reminders are answered up to here
-	left    int                 // counts accounts left behind: a late answer for one is dropped
-	life    context.Context     // of every request made for the signed-in session
-	stop    context.CancelFunc  // ends them
+	saveErr bool                    // the last change is not on the disk
+	unsure  bool                    // it is there, and the disk reported an error: nothing more is written before a check
+	extra   map[string]Month        // months outside the window, kept in memory only
+	own     map[version]version     // what this device's own changes made of each version
+	sending int64                   // the queued change on the wire, 0 for none
+	seen    time.Time               // reminders are answered up to here
+	left    int                     // counts accounts left behind: a late answer for one is dropped
+	life    context.Context         // of every request made for the signed-in session
+	stop    context.CancelCauseFunc // ends them, saying why
 }
 
 // Month is a range of days read outside the window.
@@ -62,7 +62,7 @@ type Month struct {
 
 func New() *Engine {
 	e := &Engine{now: time.Now, http: newHTTPClient(nil), signIn: passwordSignIn{}, viewer: time.UTC}
-	e.life, e.stop = context.WithCancel(context.Background())
+	e.life, e.stop = context.WithCancelCause(context.Background())
 	return e
 }
 
@@ -154,7 +154,7 @@ func (e *Engine) start(p struct {
 	if err := e.take(p.Dir, p.Lock); err != nil {
 		return nil, err
 	}
-	free := e.quiet()
+	free := e.quiet(nil)
 	e.mu.Lock()
 	e.reset() // a start knows no account
 	if e.folder != nil {
@@ -337,7 +337,14 @@ func (e *Engine) doSignIn(p struct {
 	if err != nil {
 		return nil, err
 	}
-	defer e.quiet()()
+	e.mu.Lock()
+	renewed := e.left == left && e.demo == nil && e.state != nil && e.state.Origin == s.Origin && e.state.UserID == s.UserID
+	e.mu.Unlock()
+	var why error
+	if renewed {
+		why = errRenewed
+	}
+	defer e.quiet(why)()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.left != left { // signed out, or in as someone else, while this was on its way
@@ -378,6 +385,9 @@ func (e *Engine) again(s *Session) error {
 	}
 	return nil
 }
+
+// errRenewed ends the requests of a session when the same person signs in again: the account stays open.
+var errRenewed = errors.New("signed in again")
 
 var errNoCopy = fail("store", "The offline copy could not be opened.")
 
@@ -618,7 +628,7 @@ func (e *Engine) resume(p struct {
 	if origin, err := normalizeOrigin(s.Origin); err != nil || origin != s.Origin {
 		return nil, fail("signed_out", "Sign in to continue.")
 	}
-	defer e.quiet()()
+	defer e.quiet(nil)()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reset()
@@ -692,12 +702,12 @@ func (e *Engine) reset() {
 
 // quiet ends every request on its way for the session, waits for a running sync to stop, and keeps
 // the next one from starting until the returned function is called: a sync writes to the account it
-// started with.
-func (e *Engine) quiet() (release func()) {
+// started with. why is what the requests are told; nil says that the session is over.
+func (e *Engine) quiet(why error) (release func()) {
 	for {
 		e.mu.Lock()
-		e.stop()
-		e.life, e.stop = context.WithCancel(context.Background())
+		e.stop(why)
+		e.life, e.stop = context.WithCancelCause(context.Background())
 		e.mu.Unlock()
 		if e.syncing.TryLock() {
 			return e.syncing.Unlock
@@ -717,7 +727,7 @@ func (e *Engine) logOut(s Session) bool {
 // signOut deletes the offline copy, and only when that is done ends the server's session: until then the
 // person is as signed in as before. The note stays until the keyring has let go of the secret.
 func (e *Engine) signOut(none) (any, error) {
-	defer e.quiet()() // a running sync must not write the store back
+	defer e.quiet(nil)() // a running sync must not write the store back
 	e.mu.Lock()
 	var s Session
 	if e.session != nil {
