@@ -96,7 +96,8 @@ Sheet {
         error = ""
         const f = Object.assign({}, form, { title: name.text, location: place.text, description: notes.text, all_day: allDay })
         if (timesTouched || allDay !== form.all_day) {
-            if (to < from) { error = i18n("The event ends before it starts."); return }
+            // all day: only the dates count, the hidden times may be in any order
+            if (allDay ? U.ds(to) < U.ds(from) : to < from) { error = i18n("The event ends before it starts."); return }
             f.start = allDay ? U.ds(from) : U.iso(from)
             f.end = allDay ? U.ds(U.add(to, 1)) : U.iso(to)
         }

@@ -62,6 +62,18 @@ func (e *Engine) sync(none) (any, error) {
 	if !e.syncing.TryLock() {
 		return e.status(), nil
 	}
+	return e.synced()
+}
+
+// syncAfter waits for a running sync to end, then syncs: one that began before a change may have
+// read the server before it.
+func (e *Engine) syncAfter() (any, error) {
+	e.syncing.Lock()
+	return e.synced()
+}
+
+// synced is sync with syncing held, which it lets go.
+func (e *Engine) synced() (any, error) {
 	defer e.syncing.Unlock()
 	e.mu.Lock()
 	api, asking := e.client(), e.asking

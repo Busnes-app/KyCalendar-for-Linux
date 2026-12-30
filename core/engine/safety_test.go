@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -897,6 +898,32 @@ func TestAHalfDonePasswordChangeIsSaid(t *testing.T) {
 		if _, err := try[any](e, "signin", obj{"origin": "cal.example", "username": "sam", "password": "old", "new_password": "new"}); codeOf(err) != code {
 			t.Errorf("want %s: %v", code, err)
 		}
+	}
+}
+
+// A calendar change during a running sync reads the calendars again once that sync has ended.
+func TestACalendarChangeIsReadBackAfterARunningSync(t *testing.T) {
+	var made, readAfter atomic.Int32
+	e := accountEngine(t, fake{
+		"POST /api/calendars": func(r *http.Request) (*http.Response, error) { made.Add(1); return reply(r, 200, "{}"), nil },
+		"GET /api/calendars": func(r *http.Request) (*http.Response, error) {
+			if made.Load() > 0 {
+				readAfter.Add(1)
+			}
+			return reply(r, 200, "[]"), nil
+		}})
+	e.syncing.Lock() // a background sync is running
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = try[any](e, "calendar.create", obj{"name": "New"}) }()
+	select {
+	case <-done:
+		t.Fatal("the change ended while a sync that began before it was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	e.syncing.Unlock()
+	<-done
+	if readAfter.Load() == 0 {
+		t.Error("the calendars were not read after the change")
 	}
 }
 
