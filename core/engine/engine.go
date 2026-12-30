@@ -1033,12 +1033,12 @@ func (e *Engine) writableEvent(r eventRef) (*Event, error) {
 	return ev, nil
 }
 
-// guests is everyone invited but the person.
+// guests is everyone invited but the person, in lower case as the edits that are compared with it.
 func (e *Engine) guests(ev *Event) []string {
 	out := []string{}
 	for _, a := range ev.Attendees {
 		if !strings.EqualFold(a.Email, e.state.Email) {
-			out = append(out, a.Email)
+			out = append(out, strings.ToLower(a.Email))
 		}
 	}
 	return out
