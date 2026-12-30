@@ -927,6 +927,20 @@ func TestACalendarChangeIsReadBackAfterARunningSync(t *testing.T) {
 	}
 }
 
+// A calendar change the server refuses for the session closes the account, as a sync does.
+func TestARefusedCalendarChangeClosesTheAccount(t *testing.T) {
+	e := accountEngine(t, fake{"POST /api/calendars": says(401, "")})
+	if _, err := try[any](e, "calendar.create", obj{"name": "New"}); codeOf(err) != "signed_out" {
+		t.Errorf("%v", err)
+	}
+	if !e.status().Expired {
+		t.Error("the account stays open")
+	}
+	if _, err := try[any](e, "view", obj{"from": "2026-12-21", "days": 14}); err == nil {
+		t.Error("the calendars are still shown")
+	}
+}
+
 // A calendar made, linked or deleted without a clear answer is said to be unclear, not undone.
 func TestAnUnclearCalendarChangeIsSaid(t *testing.T) {
 	e := accountEngine(t, fake{"POST /api/calendars": says(502, "")})
