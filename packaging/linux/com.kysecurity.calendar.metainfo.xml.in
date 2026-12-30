@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.kysecurity.calendar</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>@KY_BRAND_NAME@</name>
+  <summary>Events, tasks and invitations on desktops and phones</summary>
+  <developer id="com.kysecurity">
+    <name>@KY_BRAND_OPERATOR@</name>
+  </developer>
+  <description>
+    <p>
+      @KY_BRAND_NAME@ shows your calendars by month, week, day or agenda. Add and change events and
+      tasks, answer invitations and get reminders. It keeps an encrypted copy on the device, so it
+      works offline and sends your changes when the connection is back.
+    </p>
+    <p>
+      The same app fits a desktop window and a phone screen.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.kysecurity.calendar.desktop</launchable>
+  <categories>
+    <category>Office</category>
+    <category>Calendar</category>
+  </categories>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@KY_VERSION@" date="2026-12-22">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+  <url type="homepage">https://github.com/Busnes-app/KyCalendar-for-Linux</url>
+  <url type="bugtracker">https://github.com/Busnes-app/KyCalendar-for-Linux/issues</url>
+</component>
