@@ -964,6 +964,28 @@ private Q_SLOTS:
         QVERIFY(!on(moved.date().addDays(1)));
     }
 
+    // An all-day event of one day saves, whatever order its hidden times are in.
+    void oneAllDayWithTheHiddenTimesReversed()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("fab"));
+        const auto name = QStringLiteral("One whole day");
+        type(QStringLiteral("event-name"), name);
+        const auto set = [&](const char *row, const QDateTime &t) { QMetaObject::invokeMethod(find(QString::fromLatin1(row)), "changed", Q_ARG(QVariant, t)); };
+        const QDate day(2027, 5, 12);
+        set("starts", QDateTime(day, QTime(23, 0)));
+        set("ends", QDateTime(day, QTime(8, 0)));
+        click(QStringLiteral("all-day"));
+        settle();
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        const auto on = [&](const QDate &d) { return QString::fromUtf8(QJsonDocument(ask(QStringLiteral("view"), {{QStringLiteral("from"), d.toString(Qt::ISODate)}, {QStringLiteral("days"), 1}, {QStringLiteral("min_minutes"), 30}}).toObject()).toJson()).contains(name); };
+        QVERIFY(on(day));
+        QVERIFY(!on(day.addDays(1)));
+    }
+
     void themesFollowTheBrand()
     {
         QStringList names;

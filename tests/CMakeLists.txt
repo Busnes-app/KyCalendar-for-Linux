@@ -12,7 +12,7 @@ target_link_libraries(uitest PRIVATE kycalapp Qt6::Test)
 set(_flows signIn eventLifeOnAPhone unsavedWorkIsNotLostByAccident focusedFieldStaysAboveTheKeyboard timeAndDatePickers
   tasksAndInvitations themesFollowTheBrand calendars overlaps leavingTheDemoLeavesNothing)
 set(_rules longLists enterFollowsTheButton serverTextIsOnlyText whatIsMissingIsSaid unclearItemsWaitForAnAnswer remindersNameNothingAtFirst aDraftIsNotDroppedInPassing
-  theNewKeysLeaveAnOpenSheetAlone aMoveKeepsTheTimeOfDay noScreenIsKeptForTheNextVersion)
+  theNewKeysLeaveAnOpenSheetAlone aMoveKeepsTheTimeOfDay oneAllDayWithTheHiddenTimesReversed noScreenIsKeptForTheNextVersion)
 # A test that no list names would never run.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS uitest.cpp)
 file(STRINGS uitest.cpp _slots REGEX "^    void [A-Za-z]+\\(\\)$")
