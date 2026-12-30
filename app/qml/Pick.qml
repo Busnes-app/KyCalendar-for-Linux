@@ -3,7 +3,8 @@ import QtQuick.Layouts
 import QtQuick.Templates as Tpl
 import com.kysecurity.calendar
 
-// A labelled choice from a short list. options: [{value, label, color?}].
+// A labelled choice from a short list. options: [{value, label, color?}]. A choice keeps a bound value bound
+// when the handler of picked already set what it is bound to.
 ColumnLayout {
     id: p
     property string label
@@ -39,5 +40,5 @@ ColumnLayout {
             Ic { name: "chevron-down"; size: 18; Layout.rightMargin: 12 }
         }
     }
-    Menu { id: menu; title: p.label; options: p.options; value: p.value; onPicked: v => { p.value = v; p.picked(v) } }
+    Menu { id: menu; title: p.label; options: p.options; value: p.value; onPicked: v => { p.picked(v); if (p.value !== v) p.value = v } }
 }

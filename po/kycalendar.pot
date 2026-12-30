@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 00:07-0500\n"
+"POT-Creation-Date: 2026-12-30 03:59-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -546,8 +546,8 @@ msgstr ""
 
 #: app/qml/EventEditor.qml
 msgid ""
-"This is saved as a new event, and the custom repeat cannot go with it. Choose "
-"how it repeats."
+"This is saved as a new event, and the custom repeat cannot go with it. "
+"Choose how it repeats."
 msgstr ""
 
 #: app/qml/EventEditor.qml app/qml/TaskEditor.qml
