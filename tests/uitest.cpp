@@ -995,6 +995,42 @@ private Q_SLOTS:
         QVERIFY(!on(day.addDays(1)));
     }
 
+    // An all-day event switched to timed gets an hour from 9:00 and not a moment at midnight.
+    void anAllDayEventMadeTimedGetsAnHour()
+    {
+        size(360, 720);
+        demo();
+        click(QStringLiteral("nav-calendar"));
+        click(QStringLiteral("fab"));
+        const auto name = QStringLiteral("Was all day");
+        type(QStringLiteral("event-name"), name);
+        const auto today = QDate::currentDate();
+        const auto set = [&](const char *row, const QDateTime &t) { QMetaObject::invokeMethod(find(QString::fromLatin1(row)), "changed", Q_ARG(QVariant, t)); };
+        set("starts", QDateTime(today, QTime(14, 0)));
+        set("ends", QDateTime(today, QTime(15, 0)));
+        click(QStringLiteral("all-day"));
+        settle();
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        click(QStringLiteral("view-menu"));
+        click(QStringLiteral("option-agenda"));
+        click(QStringLiteral("row-") + name);
+        click(QStringLiteral("event-edit"));
+        QTRY_VERIFY(find(QStringLiteral("event-name")));
+        click(QStringLiteral("all-day"));
+        settle();
+        click(QStringLiteral("sheet-action"));
+        QTRY_VERIFY(!find(QStringLiteral("event-name")));
+        const auto timed = [&] {
+            QStringList out;
+            const auto view = ask(QStringLiteral("view"), {{QStringLiteral("from"), today.toString(Qt::ISODate)}, {QStringLiteral("days"), 1}, {QStringLiteral("min_minutes"), 30}}).toObject();
+            for (const auto &e : view[QLatin1String("days")].toArray()[0].toObject()[QLatin1String("timed")].toArray())
+                out << e.toObject()[QLatin1String("title")].toString() + QLatin1Char('@') + QString::number(e.toObject()[QLatin1String("start_min")].toInt()) + QLatin1Char('-') + QString::number(e.toObject()[QLatin1String("end_min")].toInt());
+            return out;
+        };
+        QTRY_VERIFY2(timed().contains(name + QStringLiteral("@540-600")), qPrintable(timed().join(QLatin1Char(' '))));
+    }
+
     void themesFollowTheBrand()
     {
         QStringList names;

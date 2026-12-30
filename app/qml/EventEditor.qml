@@ -129,7 +129,7 @@ Sheet {
         label: i18n("Calendar")
         options: s.writable.map(c => ({ value: c.id, label: c.name, color: c.color || Theme.accent }))
     }
-    Toggle { objectName: "all-day"; text: i18n("All day"); checked: s.allDay; enabled: s.freq !== "custom"; onToggled: s.allDay = checked }
+    Toggle { objectName: "all-day"; text: i18n("All day"); checked: s.allDay; enabled: s.freq !== "custom"; onToggled: { s.allDay = checked; if (!checked && s.form.all_day && !s.timesTouched) { s.from = s.at(s.from, 9, 0); s.to = s.at(s.to, 10, 0) } } }
     component When: RowLayout {
         id: w
         property string label
