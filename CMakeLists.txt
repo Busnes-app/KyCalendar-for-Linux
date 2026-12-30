@@ -46,6 +46,7 @@ target_link_libraries(kycalcore INTERFACE "${KYCAL_CORE}" Threads::Threads)
 target_include_directories(kycalcore INTERFACE "${CMAKE_BINARY_DIR}/core")
 
 add_subdirectory(app)
+ki18n_install(po)
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

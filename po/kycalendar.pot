@@ -1,0 +1,1401 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the PACKAGE package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: PACKAGE VERSION\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-30 03:59-0500\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: app/Backend.cpp
+#, kde-format
+msgid "Something went wrong."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"The last sign-in or sign-out has not finished, because the keyring does not "
+"answer. The app tries again when it starts."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"You are signed in, but the keyring did not take the new sign-in. The app may "
+"ask for it again when it starts. Your changes stay on this device."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signing in is not finished, because the disk reports an error. Check the "
+"free space, then try again."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signing in is not finished: the keyring does not say whether it took the "
+"sign-in. Unlock it, then try again. If it stays like this, close the app and "
+"open it again."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signed out on this device. The server could not be told, so the session "
+"there ends later by itself."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid ""
+"Signed out, but the keyring did not delete the sign-in. The app tries again "
+"when it starts."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid "The file could not be opened."
+msgstr ""
+
+#: app/Backend.cpp
+#, kde-format
+msgid "The file is too large; the limit is 1 MiB."
+msgstr ""
+
+#: app/Background.cpp
+#, kde-format
+msgid "The desktop did not answer. Try again."
+msgstr ""
+
+#: app/Background.cpp
+#, kde-format
+msgid "Remind you of events while the window is closed."
+msgstr ""
+
+#: app/Background.cpp
+#, kde-format
+msgid "This desktop does not let apps run in the background."
+msgstr ""
+
+#: app/Background.cpp
+#, kde-format
+msgid "The desktop did not allow it. You can allow it in the system settings."
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Due %1"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "All day, %1"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Starts at %1"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task reminder"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgctxt "time, place"
+msgid "%1, %2"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task overdue"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event today"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due today"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due tomorrow"
+msgid_plural "Task due in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event tomorrow"
+msgid_plural "Event in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event has started"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due now"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event now"
+msgstr ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one minute"
+msgid_plural "Task due in %1 minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one minute"
+msgid_plural "Event in %1 minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one hour"
+msgid_plural "Task due in %1 hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one hour"
+msgid_plural "Event in %1 hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Task due in one day"
+msgid_plural "Task due in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Event in one day"
+msgid_plural "Event in %1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/Reminders.cpp
+#, kde-format
+msgid "Demo: %1"
+msgstr ""
+
+#: app/qml/Account.qml app/qml/CalendarSheet.qml app/qml/EventEditor.qml
+msgid "Calendar"
+msgstr ""
+
+#: app/qml/Account.qml app/qml/TasksPage.qml
+msgid "Tasks"
+msgstr ""
+
+#: app/qml/Account.qml app/qml/InvitesPage.qml
+msgid "Invitations"
+msgstr ""
+
+#: app/qml/Account.qml app/qml/SettingsPage.qml
+msgid "Settings"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Your server is asked first"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Sign in again"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid ""
+"Before the copy on this device opens, your server must say once that you are "
+"still signed in. That needs a connection. Nothing was deleted."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Your session has ended. Your calendar opens again after you sign in."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "One change has not been sent yet."
+msgid_plural "%1 changes have not been sent yet."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Again.qml
+msgid "One change has not been sent yet. It is kept on this device."
+msgid_plural "%1 changes have not been sent yet. They are kept on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Again.qml
+msgid ""
+"Nothing can be kept on this device, so what waits is lost if you close the "
+"app."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "What you were writing opens again too."
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Asking…"
+msgstr ""
+
+#: app/qml/Again.qml
+msgid "Ask now"
+msgstr ""
+
+#: app/qml/Again.qml app/qml/SettingsPage.qml app/qml/SignOut.qml
+msgid "Sign out"
+msgstr ""
+
+#: app/qml/AgendaView.qml
+msgctxt "Today, then the date"
+msgid "Today, %1"
+msgstr ""
+
+#: app/qml/AgendaView.qml
+msgid "Nothing planned until %1."
+msgstr ""
+
+#: app/qml/AgendaView.qml
+msgid "Show two more weeks"
+msgstr ""
+
+#: app/qml/Blocked.qml
+msgid "Try again"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgctxt "a whole date, Qt date format"
+msgid "dddd, MMMM d, yyyy"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgctxt "a short date, Qt date format"
+msgid "ddd, MMM d"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgctxt "first month – last month"
+msgid "%1 – %2"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Month"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "%1 day"
+msgid_plural "%1 days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/CalendarPage.qml
+msgid "Week"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Work week"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Day"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Agenda"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Previous"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "Next"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgctxt "what is shown"
+msgid "%1, choose a date"
+msgstr ""
+
+#: app/qml/CalendarPage.qml app/qml/Util.js
+msgid "Today"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "View: %1"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "These days are not kept on this device. Connect to see them."
+msgstr ""
+
+#: app/qml/CalendarPage.qml app/qml/Notices.qml
+msgid "Try now"
+msgstr ""
+
+#: app/qml/CalendarPage.qml app/qml/EventEditor.qml app/qml/Sidebar.qml
+msgid "New event"
+msgstr ""
+
+#: app/qml/CalendarPage.qml
+msgid "View"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml app/qml/SettingsPage.qml
+msgid "New task list"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Calendar from a link"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml app/qml/SettingsPage.qml
+msgid "New calendar"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml app/qml/EventEditor.qml app/qml/TaskEditor.qml
+msgid "Save"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Add"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Your server is reading the calendar. This can take a minute."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "One moment…"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Link to the calendar"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Name"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Colour"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Colour %1"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "This calendar is shared with you. Only its owner can change it."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "From %1. Your server keeps it up to date; you cannot change its events."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "It could not be updated: %1"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml app/qml/SettingsPage.qml
+msgid "Update now"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Updated."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Import"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid ""
+"Add the events of a CSV file from Outlook or Google Calendar. Events already "
+"here are skipped."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "How the file writes 3 December"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Choose a file"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Remove"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml app/qml/EventSheet.qml app/qml/TaskEditor.qml
+msgid "Delete"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "CSV files (*.csv)"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "One event was added."
+msgid_plural "%1 events were added."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/CalendarSheet.qml
+msgid "One was already here."
+msgid_plural "%1 were already here."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/CalendarSheet.qml
+msgid "One line could not be read."
+msgid_plural "%1 lines could not be read."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/CalendarSheet.qml app/qml/EventSheet.qml app/qml/TaskEditor.qml
+msgid "Delete “%1”?"
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid "Its events leave this app. The original calendar stays as it is."
+msgstr ""
+
+#: app/qml/CalendarSheet.qml
+msgid ""
+"Everything in it is deleted for everyone who uses it. This cannot be undone."
+msgstr ""
+
+#: app/qml/Confirm.qml
+msgid "Cancel"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "Edit event"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "There is no calendar you can add events to."
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "The event ends before it starts."
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgctxt "title, time, place"
+msgid ""
+"This event was changed on another device. It now reads: “%1”, %2%3. Saving "
+"puts your version in its place."
+msgstr ""
+
+#: app/qml/EventEditor.qml app/qml/TaskEditor.qml
+msgid "Title"
+msgstr ""
+
+#: app/qml/EventEditor.qml app/qml/Util.js
+msgid "All day"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "Starts"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "Ends"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "This event belongs to the time zone %1. The times here are yours."
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid ""
+"This is saved as a new event, and the custom repeat cannot go with it. "
+"Choose how it repeats."
+msgstr ""
+
+#: app/qml/EventEditor.qml app/qml/TaskEditor.qml
+msgid "Repeat"
+msgstr ""
+
+#: app/qml/EventEditor.qml app/qml/TaskEditor.qml app/qml/Util.js
+msgid "Custom repeat"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "Location"
+msgstr ""
+
+#: app/qml/EventEditor.qml
+msgid "Guests' email addresses, with commas between"
+msgstr ""
+
+#: app/qml/EventEditor.qml app/qml/TaskEditor.qml
+msgid "Notes"
+msgstr ""
+
+#: app/qml/EventRow.qml
+msgid "Not answered yet"
+msgstr ""
+
+#: app/qml/EventRow.qml app/qml/TasksPage.qml
+msgid "Not sent yet"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Event"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Deleted “%1”."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "This event was cancelled."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "This event names a time zone nobody knows, so its time may be off."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Part of a series"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Join the meeting"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Attached file"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "you"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Organised by %1"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "You"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Are you coming to all of them?"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Are you coming?"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "This change has not been sent yet."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid ""
+"The server's newest version could not be read. This is the one from before."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "You can read this calendar, but not change it."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Edit"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Edit what?"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Only this event"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "All events in the series"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "The people you invited will be told."
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Delete only this event"
+msgstr ""
+
+#: app/qml/EventSheet.qml
+msgid "Delete all events in the series"
+msgstr ""
+
+#: app/qml/Field.qml
+msgid "Hide password"
+msgstr ""
+
+#: app/qml/Field.qml
+msgid "Show password"
+msgstr ""
+
+#: app/qml/InvitesPage.qml
+msgid "Nobody is waiting for an answer from you."
+msgstr ""
+
+#: app/qml/InvitesPage.qml app/qml/TasksPage.qml
+msgid "Repeats"
+msgstr ""
+
+#: app/qml/Legal.qml
+msgid "EULA"
+msgstr ""
+
+#: app/qml/Legal.qml
+msgid "Privacy Policy"
+msgstr ""
+
+#: app/qml/Main.qml
+msgid "Close without saving?"
+msgstr ""
+
+#: app/qml/Main.qml
+msgid "What you are writing has not been saved."
+msgstr ""
+
+#: app/qml/Main.qml
+msgid "Close without saving"
+msgstr ""
+
+#: app/qml/Main.qml app/qml/Sheet.qml
+msgid "Keep editing"
+msgstr ""
+
+#: app/qml/MiniMonth.qml
+msgid "Previous month"
+msgstr ""
+
+#: app/qml/MiniMonth.qml
+msgid "Next month"
+msgstr ""
+
+#: app/qml/MonthView.qml
+msgctxt "day, count"
+msgid "%2, one event"
+msgid_plural "%2, %1 events"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/MonthView.qml
+msgid "One more"
+msgid_plural "%1 more"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/MonthView.qml
+msgid "Nothing planned."
+msgstr ""
+
+#: app/qml/NavItem.qml
+msgctxt "section, how many need attention"
+msgid "%1, %2 new"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Demo. Nothing is sent or saved."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Demo: sample events on this device only. Nothing is sent or saved."
+msgstr ""
+
+#: app/qml/Notices.qml app/qml/SettingsPage.qml
+msgid "Exit demo"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "You are offline. One change will be sent when the connection is back."
+msgid_plural ""
+"You are offline. %1 changes will be sent when the connection is back."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml
+msgid "You are offline. This is the copy on this device."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Your calendar could not be updated: %1"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"This device cannot save right now, so changes are refused. Check the free "
+"space. What was saved before is still there."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"Your last change is saved, but the disk reported an error with it. The app "
+"looks at the disk again before it saves anything else."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"This device has no working keyring, so nothing is kept on it. You will sign "
+"in again after you close the app."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "OK"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"The copy on this device could not be opened. It was put aside, not deleted, "
+"and your calendar is fetched again. Changes in it that had not been sent are "
+"missing here: look, and make them again. Signing out deletes the file."
+msgstr ""
+
+#: app/qml/Notices.qml app/qml/SettingsPage.qml
+msgid ""
+"One entry from the server could not be read. It is missing, or shown as it "
+"was before."
+msgid_plural ""
+"%1 entries from the server could not be read. They are missing, or shown as "
+"they were before."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml
+msgid ""
+"The server did not say whether you have end-to-end encrypted calendars. This "
+"app cannot show those yet."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid ""
+"One end-to-end encrypted calendar is not shown. This app cannot open those "
+"yet."
+msgid_plural ""
+"%1 end-to-end encrypted calendars are not shown. This app cannot open those "
+"yet."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml
+msgid "The server did not say whether it saved “%1”."
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "The server did not say whether it saved one new item."
+msgid_plural "The server did not say whether it saved %1 new items."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/Notices.qml app/qml/SettingsPage.qml
+msgid "Look"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgctxt "an item's title, what is not known about it"
+msgid "“%1”: %2"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgctxt "an item's title, the server's reason"
+msgid "“%1” was not saved. %2"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Open it again"
+msgstr ""
+
+#: app/qml/Notices.qml
+msgid "Dismiss"
+msgstr ""
+
+#: app/qml/Pick.qml
+msgid "Choose"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgctxt "user name, server address"
+msgid "%1 on %2"
+msgstr ""
+
+#: app/qml/SettingsPage.qml app/qml/Sidebar.qml
+msgid "Calendars"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Edit “%1”"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Add a calendar"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Reminders"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Remind me of events"
+msgstr ""
+
+#: app/qml/SettingsPage.qml app/qml/Util.js
+msgid "Never"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "When they start"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "5 minutes before"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "10 minutes before"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "30 minutes before"
+msgstr ""
+
+#: app/qml/SettingsPage.qml app/qml/TaskEditor.qml
+msgid "One hour before"
+msgstr ""
+
+#: app/qml/SettingsPage.qml app/qml/TaskEditor.qml
+msgid "One day before"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "All-day events are announced at %1. Tasks bring their own reminders."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Show titles and places"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid ""
+"Reminders then show them on a locked screen too, where others can read them."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Also while the window is closed"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Starts with this device and keeps running without a window."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Quit %1"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "System"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Light"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Dark"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Colours"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Account"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "You are looking at the demo. There is no account."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Last updated %1"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Not updated yet"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "Nothing is kept on this device, because it has no working keyring."
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "One end-to-end encrypted calendar is not shown."
+msgid_plural "%1 end-to-end encrypted calendars are not shown."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/SettingsPage.qml
+msgid "Updating…"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgctxt "app name, version"
+msgid "%1 %2"
+msgstr ""
+
+#: app/qml/SettingsPage.qml
+msgid "From a link (holidays, another service)"
+msgstr ""
+
+#: app/qml/Sheet.qml
+msgid "Close"
+msgstr ""
+
+#: app/qml/Sheet.qml
+msgid "Discard your changes?"
+msgstr ""
+
+#: app/qml/Sheet.qml
+msgid "Discard"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "Server: %1"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "User name: %1"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "Server address"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "User name"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "Password"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "This server asks you to choose a new password before you go on."
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "New password"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "Signing in…"
+msgstr ""
+
+#: app/qml/SignInForm.qml
+msgid "Sign in"
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Your events, tasks and invitations, on your desktop and your phone."
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Krotri Account"
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Not available on Linux yet."
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid ""
+"Sign in to a calendar server that you or your organisation runs. A Krotri "
+"Account does not work here."
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Use a self-hosted server"
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Try demo"
+msgstr ""
+
+#: app/qml/SignIn.qml
+msgid "Back"
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "Sign out?"
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "One change has not been sent yet and would be lost."
+msgid_plural "%1 changes have not been sent yet and would be lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/SignOut.qml
+msgid "The copy on this device is deleted. Your calendars stay on the server."
+msgstr ""
+
+#: app/qml/SignOut.qml
+msgid "What you were writing would be lost too."
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Task"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "New step for “%1”"
+msgstr ""
+
+#: app/qml/TaskEditor.qml app/qml/TasksPage.qml
+msgid "New task"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "There is no task list you can add to."
+msgstr ""
+
+#: app/qml/TaskEditor.qml app/qml/TasksPage.qml
+msgid "due %1"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgctxt "title, due date"
+msgid ""
+"This task was changed on another device. It now reads: “%1”%2. Saving puts "
+"your version in its place."
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "You can read this list, but not change it."
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "List"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Due"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "No due date"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Remove due date"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "At a time"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Reminder"
+msgstr ""
+
+#: app/qml/TaskEditor.qml app/qml/Util.js
+msgid "None"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "When it is due"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Set elsewhere (kept as it is)"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "One minute before"
+msgid_plural "%1 minutes before"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/TaskEditor.qml
+msgid "Priority"
+msgstr ""
+
+#: app/qml/TaskEditor.qml
+msgid "Add a step"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Mark “%1” as not done"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Mark “%1” as done"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Overdue: %1"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "High priority"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "%1 of %2 done"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "May be out of date"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "You have no task list yet. Make one in Settings, under Calendars."
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Everything is done."
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "No tasks yet."
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Hide done tasks"
+msgstr ""
+
+#: app/qml/TasksPage.qml
+msgid "Show one done task"
+msgid_plural "Show %1 done tasks"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/TimeGrid.qml
+msgid "%1 event"
+msgid_plural "%1 events"
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/qml/TimeGrid.qml
+msgctxt "events not shown here"
+msgid "+%1 more"
+msgstr ""
+
+#: app/qml/TimeGrid.qml
+msgctxt "short label for the all-day row"
+msgid "All day"
+msgstr ""
+
+#: app/qml/TimePick.qml
+msgid "Hour"
+msgstr ""
+
+#: app/qml/TimePick.qml
+msgid "Minute"
+msgstr ""
+
+#: app/qml/TimePick.qml
+msgid "Set time"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "Was it saved?"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "title, date and time"
+msgid "“%1”, %2"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "a title"
+msgid "“%1”"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid ""
+"The connection broke before the server answered. Look whether these are "
+"there. Nothing is sent again without your word."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "These are new on the server and look like it. Is it one of them?"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid ""
+"Nothing like it was found on the server. It may have been moved or renamed "
+"since."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "There is also a new entry that cannot be read."
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgctxt "an item on the server"
+msgid "Yes: %1"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is there, but none of these"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is there"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "It is not there: send it again"
+msgstr ""
+
+#: app/qml/UnclearSheet.qml
+msgid "Decide later"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "a day with its weekday, Qt date format"
+msgid "dddd, MMMM d"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "a short day with its weekday, Qt date format"
+msgid "ddd, MMM d"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "a day with its year, Qt date format"
+msgid "ddd, MMM d, yyyy"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "a month with its year, Qt date format"
+msgid "MMMM yyyy"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "first day – last day"
+msgid "%1 – %2"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "day, start – end"
+msgid "%1, %2 – %3"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "start day, start – end day, end"
+msgid "%1, %2 – %3, %4"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "start – end"
+msgid "%1 – %2"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Tomorrow"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Yesterday"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "day, time"
+msgid "%1, %2"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Daily"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Weekly"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Monthly"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Yearly"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "Weekly on Mon, Wed"
+msgid "%1 on %2"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "answer to an invitation"
+msgid "Yes"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "answer to an invitation"
+msgid "Maybe"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "answer to an invitation"
+msgid "No"
+msgstr ""
+
+#: app/qml/Util.js
+msgctxt "answer to an invitation"
+msgid "Not answered"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "High"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Medium"
+msgstr ""
+
+#: app/qml/Util.js
+msgid "Low"
+msgstr ""
