@@ -498,3 +498,19 @@ func TestCallNeverPanics(t *testing.T) {
 		}
 	}
 }
+
+// A guest the server spells with capitals is the same guest: an edit that leaves the list alone does not send it.
+func TestAnUntouchedGuestListInCapitalsIsNotSent(t *testing.T) {
+	e := seriesEngine(t)
+	for i := range e.state.Events {
+		e.state.Events[i].Attendees = []Attendee{{"Bob@Example.com", "ACCEPTED"}}
+	}
+	ref := obj{"calendar": "c", "uid": "s", "scope": "all"}
+	base := call[Form](t, e, "event.edit", ref)
+	f := base.Fields
+	f.Title = "Later"
+	call[any](t, e, "event.save", with(ref, "fields", f, "base", base, "attendees", base.Guests))
+	if op := e.state.Outbox[len(e.state.Outbox)-1]; op.Attendees != nil {
+		t.Errorf("the guests are sent again: %v", *op.Attendees)
+	}
+}
