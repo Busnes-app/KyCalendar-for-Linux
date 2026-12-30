@@ -32,7 +32,7 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 	_ = e.doing(api, what, false)
 	if err != nil {
 		if known, ok := err.(*Error); ok && known.sent {
-			_, _ = e.sync(none{}) // so that the person can look
+			_, _ = e.syncAfter() // so that the person can look
 			return nil, fail("unclear", "The server's answer was lost, so it is not known whether this was done. Look before you try again.")
 		}
 		if codeOf(err) == "offline" {
@@ -40,7 +40,7 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 		}
 		return nil, err
 	}
-	return e.sync(none{})
+	return e.syncAfter()
 }
 
 // doing writes down what is asked of the server now, or that the answer is here.
