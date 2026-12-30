@@ -30,6 +30,15 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 	}
 	// The person hears the answer now, so the note goes. When it cannot, they are asked to look at the next start.
 	_ = e.doing(api, what, false)
+	if statusOf(err) == http.StatusUnauthorized || codeOf(err) == "password_change_required" {
+		// The server has ended the session: the account closes here as it does in a sync.
+		e.mu.Lock()
+		if e.speaksFor(api) {
+			e.refuse()
+		}
+		e.mu.Unlock()
+		return nil, errSignedOut
+	}
 	if err != nil {
 		if known, ok := err.(*Error); ok && known.sent {
 			_, _ = e.syncAfter() // so that the person can look
