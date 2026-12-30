@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 
 // A list to choose from, centred over the window so a finger never hides it.
 C.Popup {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/bundle.sh leaves a file under the asked name only when all of it went well: no older one, no half one.
-# With stand-ins for flatpak and the builder, in a copy of the scripts.
+# With stand-ins for flatpak, the builder and the check, in a copy of the scripts.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
@@ -16,16 +16,17 @@ cat >"$t/bin/flatpak" <<'S'
 #!/bin/bash
 case $1 in
   build-bundle) [ "$4" != "$OUT" ] || touch "$OUT.stale"; echo new >"$4"; [ "$FAIL" != pack ];;
-  build-import-bundle) [ "$FAIL" != unreadable ] || exit 1
-    app=com.kysecurity.calendar; [ "$FAIL" != other ] || app=org.example.other
-    [ "$FAIL" = empty ] || { mkdir -p "$3/refs/heads/app/$app/x86_64"; echo 0 >"$3/refs/heads/app/$app/x86_64/stable"; }
-    [ "$FAIL" != two ] || { mkdir -p "$3/refs/heads/app/org.example.other/x86_64"; echo 0 >"$3/refs/heads/app/org.example.other/x86_64/stable"; };;
   *) exit 1;;
 esac
 S
-chmod +x "$t"/bin/*
+# tests/check_app_test.py says what this one refuses.
+cat >"$t/src/scripts/check-app.py" <<'S'
+#!/bin/bash
+[ "$1" = krotri ] && [ "$(cat "$2")" = new ] && [ "$FAIL" != refused ]
+S
+chmod +x "$t"/bin/* "$t/src/scripts/check-app.py"
 bad() { echo "FAIL: $*"; cat "$t/log"; exit 1; }
-for FAIL in build pack unreadable other empty two ""; do
+for FAIL in build pack refused ""; do
   for old in yes no; do
     rm -rf "$t/out"; mkdir "$t/out"
     [ $old = no ] || echo old >"$OUT"

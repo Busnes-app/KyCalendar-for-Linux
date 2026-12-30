@@ -29,4 +29,5 @@ The first version.
   days without the server the app asks it once before it opens the copy.
 - Calendars and task lists: add, change, hide, delete; subscribe to a link; import CSV files.
 - Try demo, with sample events and no account.
+- Krotri Calendar and KyCalendar are two apps with their own IDs and can be installed side by side.
 - The suite's themes in light and dark; Heather in Krotri Calendar, Busnes in KyCalendar.

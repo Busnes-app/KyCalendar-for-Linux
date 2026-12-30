@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // Nothing can be opened: another copy of the app has the folder, or the disk gives an error. Signing in
 // is not offered, because that would put a new copy in the place of the one that is there.

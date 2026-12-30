@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 T {
     color: Theme.inkStrong

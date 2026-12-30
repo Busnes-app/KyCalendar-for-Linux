@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.calendar
+import KyCalendar
 
 Text {
     color: Theme.ink

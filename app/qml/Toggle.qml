@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 
 // A row with an on/off switch; the whole row is the target.
 Tpl.Switch {

@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // A form or details: the whole screen on a phone, a panel in the middle of a wide window. The
 // focused field stays in view, also when an on-screen keyboard shrinks the window.

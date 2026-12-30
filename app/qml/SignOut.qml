@@ -1,5 +1,5 @@
 import QtQuick
-import com.kysecurity.calendar
+import KyCalendar
 
 // Signing out deletes what waits on this device, so it says how much that is.
 Confirm {

@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // What a person should know about this account right now, above every page.
 Flickable {

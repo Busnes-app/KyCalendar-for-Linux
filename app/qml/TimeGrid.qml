@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // Days side by side over the hours. The page picks how many, so that a title can be read. Half an

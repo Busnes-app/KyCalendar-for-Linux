@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
-import com.kysecurity.calendar
+import KyCalendar
 
 C.ScrollBar {
     id: b

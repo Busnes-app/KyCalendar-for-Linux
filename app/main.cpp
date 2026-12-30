@@ -12,6 +12,11 @@
 #include <QGuiApplication>
 #include <QStandardPaths>
 
+// What this program is, for scripts/check-app.py to read out of a finished package. It is made from what Brand.h is
+// made from: a program built for the other app says so here, whatever the package around it is called.
+[[gnu::used, gnu::retain]] static const char kIdentity[] = "KY-APP-IDENTITY{\"id\":\"" KY_APP_ID "\",\"vendor\":\"" KY_APP_VENDOR
+    "\",\"name\":\"" KY_APP_SHORT "\",\"domain\":\"" KY_APP_DOMAIN "\",\"program\":\"" KY_EXECUTABLE "\",\"product\":\"" KY_BRAND_NAME "\"}";
+
 namespace {
 // One file for this app ID in the session's runtime folder, which nothing replaces while somebody is logged in. In a
 // Flatpak every start of the app shares the part of it that is named after the app.

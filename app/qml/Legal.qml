@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // How every app of the suite ends: the legal links, then the line below them.
 ColumnLayout {

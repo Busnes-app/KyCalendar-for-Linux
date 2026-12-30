@@ -44,6 +44,9 @@ set_tests_properties(unit PROPERTIES ENVIRONMENT
 
 add_test(NAME metadata COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/metadata
   -DVERSION=${KY_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/metadata.cmake)
+# The check of the finished package, against the program built here.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME package COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_app_test.py $<TARGET_FILE:${KY_EXECUTABLE}> ${KY_BRAND})
 
 # scripts/bundle.sh with stand-ins for flatpak: only a checked file gets the name.
 add_test(NAME bundle COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/bundle_test.sh)

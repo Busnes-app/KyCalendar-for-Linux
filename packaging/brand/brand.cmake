@@ -1,9 +1,11 @@
 # The build's brand: KY_BRAND=krotri (hosted, the default) or ky (self-hosted).
 #
 # brand.json (Ky) and brand-krotri.json are verbatim copies from ky-ui a24f350. They pick display
-# text, the default theme pair, the icon, the legal links and the sign-in. The app ID, D-Bus name,
-# binary, keyring service and data folders are identifiers and never change with the brand
-# (ctest "metadata" pins them).
+# text, the default theme pair, the icon, the legal links and the sign-in.
+#
+# The two brands are two apps. packaging/app-id.json is the one place for their IDs, and everything they
+# must not share comes from it here: the D-Bus name, the keyring service, the data, settings and cache
+# folders, the binary and the names of the installed files (ctest "metadata" and "unit" check it).
 #
 # Also runs as a script, to configure the metadata without building:
 #   cmake -DKY_BRAND_OUT=<dir> -DKY_VERSION=<x.y.z> [-DKY_BRAND=ky] -P packaging/brand/brand.cmake
@@ -23,7 +25,7 @@ else()
   message(FATAL_ERROR "KY_BRAND must be krotri or ky, not '${KY_BRAND}'")
 endif()
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ky_brand_file}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ky_brand_file}" "${CMAKE_CURRENT_LIST_DIR}/../app-id.json")
 endif()
 
 file(READ "${_ky_brand_file}" _ky_brand)
@@ -46,12 +48,27 @@ foreach(_doc eula privacy)
     set(KY_BRAND_${_DOC}_URL "")
   endif()
 endforeach()
-set(KY_BRAND_ICON "${CMAKE_CURRENT_LIST_DIR}/../icons/${KY_BRAND}/com.kysecurity.calendar.svg")
-
 set(_ky_packaging "${CMAKE_CURRENT_LIST_DIR}/..")
+set(KY_BRAND_ICON "${_ky_packaging}/icons/${KY_BRAND}.svg")
+
+file(READ "${_ky_packaging}/app-id.json" _ky_ids)
+string(JSON KY_APP_ID GET "${_ky_ids}" ${KY_BRAND})
+if(NOT KY_APP_ID MATCHES "^([a-z]+)\\.([a-z]+)\\.([a-z]+)$")
+  message(FATAL_ERROR "packaging/app-id.json: '${KY_APP_ID}' is not <top>.<vendor>.<app>")
+endif()
+# Qt builds the folders from the vendor and the name, and KDBusService the bus name from the domain and the name.
+set(KY_APP_VENDOR "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+set(KY_APP_DOMAIN "${CMAKE_MATCH_2}.${CMAKE_MATCH_1}")
+set(KY_APP_SHORT "${CMAKE_MATCH_3}")
+if(KY_BRAND_KROTRI)
+  set(KY_EXECUTABLE krotri-calendar)
+else()
+  set(KY_EXECUTABLE kycalendar)
+endif()
+
 function(ky_brand_configure out)
-  foreach(name com.kysecurity.calendar.desktop com.kysecurity.calendar.metainfo.xml)
-    configure_file("${_ky_packaging}/linux/${name}.in" "${out}/${name}" @ONLY)
+  foreach(kind desktop metainfo.xml service)
+    configure_file("${_ky_packaging}/linux/app.${kind}.in" "${out}/${KY_APP_ID}.${kind}" @ONLY)
   endforeach()
 endfunction()
 if(CMAKE_SCRIPT_MODE_FILE)

@@ -28,11 +28,11 @@ git clone https://github.com/Busnes-app/KyCalendar-for-Linux
 cd KyCalendar-for-Linux
 scripts/bundle.sh krotri-calendar.flatpak
 flatpak install --user krotri-calendar.flatpak
-flatpak run com.kysecurity.calendar
+flatpak run com.krotri.calendar
 ```
 
 The build runs the app's tests. To remove the app and everything it kept:
-`flatpak uninstall --user --delete-data com.kysecurity.calendar`. Sign out first, so that the entry
+`flatpak uninstall --user --delete-data com.krotri.calendar`. Sign out first, so that the entry
 in your keyring goes too.
 
 ## Sign in
@@ -44,15 +44,16 @@ in your keyring goes too.
 Settings, and the sidebar on a desktop, show which server you are signed in to. Never type a Krotri
 password there: the form refuses Krotri's own addresses.
 
-## Two brands, one source
+## Two apps, one source
 
 | | Krotri Calendar | KyCalendar |
 |---|---|---|
+| App ID | `com.krotri.calendar` | `com.kysecurity.calendar` |
 | Build | `scripts/bundle.sh <file>` | `KY_BRAND=ky scripts/bundle.sh <file>` |
 | Sign-in | Krotri Account (not yet on Linux), or a self-hosted server | a self-hosted server |
 | Default colours | Heather | Busnes |
 
-Both use the app ID `com.kysecurity.calendar`, so only one can be installed at a time.
+Both can be installed side by side. They share nothing: each has its own data, settings and sign-in.
 
 ## What works
 

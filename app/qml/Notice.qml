@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // A message in the page. kind: info, warning or danger.
 Rectangle {

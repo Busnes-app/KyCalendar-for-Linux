@@ -1,13 +1,16 @@
 // The parts without a window: themes, reminders' words, and the way the session secret is kept.
 #include "Backend.h"
+#include "Brand.h"
 #include "Reminders.h"
 #include "SecretStore.h"
+#include "Shell.h"
 #include "Theme.h"
 #include "fakekeyring.h"
 
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
@@ -33,6 +36,22 @@ class UnitTest : public QObject
     Q_OBJECT
     QTemporaryDir m_dir;
 private Q_SLOTS:
+    // Krotri Calendar and KyCalendar are two apps: nothing one keeps on a device is in the other's place.
+    void theAppHasItsOwnPlaces()
+    {
+        const auto id = QString::fromLatin1(KY_BRAND_KROTRI ? "com.krotri.calendar" : "com.kysecurity.calendar");
+        QCOMPARE(QString::fromLatin1(kAppId), id); // also the keyring entry's service
+        Shell::prepare();
+        QCOMPARE(QGuiApplication::desktopFileName(), id);
+        // KDBusService's name.
+        QCOMPARE(QCoreApplication::organizationDomain().section(QLatin1Char('.'), 1) + QLatin1Char('.') + QCoreApplication::organizationDomain().section(QLatin1Char('.'), 0, 0)
+                     + QLatin1Char('.') + QCoreApplication::applicationName(), id);
+        const auto folder = id.section(QLatin1Char('.'), 0, 1) + QStringLiteral("/calendar");
+        for (const auto place : {QStandardPaths::AppDataLocation, QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation})
+            QVERIFY2(QStandardPaths::writableLocation(place).endsWith(QLatin1Char('/') + folder), qPrintable(QStandardPaths::writableLocation(place)));
+        QCOMPARE(QString::fromLatin1(kExecutable), KY_BRAND_KROTRI ? QStringLiteral("krotri-calendar") : QStringLiteral("kycalendar"));
+    }
+
     void everyThemeReads()
     {
         QSettings settings(m_dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);

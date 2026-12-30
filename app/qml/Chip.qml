@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // One event in a grid. block: a timed one, which has room for its time and place.

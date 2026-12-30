@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.kysecurity.calendar</id>
+  <id>@KY_APP_ID@</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>@KY_BRAND_NAME@</name>
   <summary>Events, tasks and invitations on desktops and phones</summary>
-  <developer id="com.kysecurity">
+  <developer id="@KY_APP_VENDOR@">
     <name>@KY_BRAND_OPERATOR@</name>
   </developer>
   <description>
@@ -18,7 +18,7 @@
       The same app fits a desktop window and a phone screen.
     </p>
   </description>
-  <launchable type="desktop-id">com.kysecurity.calendar.desktop</launchable>
+  <launchable type="desktop-id">@KY_APP_ID@.desktop</launchable>
   <categories>
     <category>Office</category>
     <category>Calendar</category>

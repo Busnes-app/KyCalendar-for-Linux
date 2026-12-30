@@ -1,7 +1,7 @@
 # Bundled code, icons and fonts
 
 The app itself is under the [MIT licence](LICENSE). It ships with, or is linked to, the following.
-The Flatpak carries the licence texts in `/app/share/licenses/com.kysecurity.calendar`.
+The Flatpak carries the licence texts in `/app/share/licenses/<app ID>`.
 
 | What | Where | Licence |
 |---|---|---|

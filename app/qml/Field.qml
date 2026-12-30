@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // A labelled one-line field. secret hides what is typed until the eye is pressed.
 ColumnLayout {

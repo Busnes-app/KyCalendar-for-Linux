@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 import "Util.js" as U
 
 // New items of which the server did not say whether it saved them. Nobody but the person can say, and nothing is

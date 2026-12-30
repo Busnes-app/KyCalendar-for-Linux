@@ -30,4 +30,9 @@ func KyCalCall(method, params *C.char) *C.char {
 //export KyCalFree
 func KyCalFree(p *C.char) { C.free(unsafe.Pointer(p)) }
 
+// KyCalBrand names the brand the core was built for. The caller releases it with KyCalFree.
+//
+//export KyCalBrand
+func KyCalBrand() *C.char { return C.CString(engine.Brand) }
+
 func main() {}

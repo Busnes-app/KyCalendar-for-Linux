@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as Tpl
-import com.kysecurity.calendar
+import KyCalendar
 
 // A labelled choice from a short list. options: [{value, label, color?}]. A choice keeps a bound value bound
 // when the handler of picked already set what it is bound to.

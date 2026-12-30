@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic as C
 import QtQuick.Layouts
-import com.kysecurity.calendar
+import KyCalendar
 
 // A question with its answers, stacked so they fit the narrowest screen.
 C.Popup {
