@@ -25,8 +25,12 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 		return nil, err
 	}
 	err := f(ctx, api)
-	if ctx.Err() == context.Canceled { // it ended with the session, also when the server had said yes
-		return nil, errSignedOut
+	if ctx.Err() == context.Canceled { // the session ended or was renewed, also when the server had said yes
+		if context.Cause(ctx) != errRenewed || !e.forget(api, what) {
+			return nil, errSignedOut
+		}
+		_, _ = e.syncAfter() // so that the person can look
+		return nil, errUnclear
 	}
 	// The person hears the answer now, so the note goes. When it cannot, they are asked to look at the next start.
 	_ = e.doing(api, what, false)
@@ -42,7 +46,7 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 	if err != nil {
 		if known, ok := err.(*Error); ok && known.sent {
 			_, _ = e.syncAfter() // so that the person can look
-			return nil, fail("unclear", "The server's answer was lost, so it is not known whether this was done. Look before you try again.")
+			return nil, errUnclear
 		}
 		if codeOf(err) == "offline" {
 			return nil, fail("offline", "This needs a connection to the server.")
@@ -50,6 +54,23 @@ func (e *Engine) online(timeout time.Duration, what string, f func(context.Conte
 		return nil, err
 	}
 	return e.syncAfter()
+}
+
+var errUnclear = fail("unclear", "The server's answer was lost, so it is not known whether this was done. Look before you try again.")
+
+// forget ends the note on what when the account api was for is still open, also in a newer session of the same
+// person, and reports whether it is.
+func (e *Engine) forget(api *client, what string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.session == nil || e.state == nil || e.closed() || e.state.Origin != api.session.Origin || e.state.UserID != api.session.UserID {
+		return false
+	}
+	if at := slices.Index(e.state.Doing, what); what != "" && at >= 0 {
+		e.state.Doing = slices.Delete(slices.Clone(e.state.Doing), at, at+1)
+		_ = e.save() // when it cannot, the next start asks the person to look, which is also true
+	}
+	return true
 }
 
 // doing writes down what is asked of the server now, or that the answer is here.

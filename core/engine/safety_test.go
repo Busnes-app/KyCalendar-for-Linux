@@ -941,6 +941,30 @@ func TestARefusedCalendarChangeClosesTheAccount(t *testing.T) {
 	}
 }
 
+// The same person signs in again while a calendar change is on its way: they stay signed in, hear that it is
+// unclear, and the next start does not say that the app was closed.
+func TestACalendarChangeCutOffBySigningInAgainIsUnclear(t *testing.T) {
+	asked := make(chan struct{})
+	e := accountEngine(t, fake{"POST /api/calendars": func(r *http.Request) (*http.Response, error) {
+		close(asked)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}})
+	done := make(chan error)
+	go func() { _, err := try[any](e, "calendar.create", obj{"name": "New"}); done <- err }()
+	<-asked
+	enter(t, e, "sam")
+	if err := <-done; codeOf(err) != "unclear" {
+		t.Errorf("%v", err)
+	}
+	if !e.status().SignedIn {
+		t.Error("signed out")
+	}
+	if st := onDisk(t, e); len(st.Doing) != 0 {
+		t.Errorf("still noted: %v", st.Doing)
+	}
+}
+
 // A calendar made, linked or deleted without a clear answer is said to be unclear, not undone.
 func TestAnUnclearCalendarChangeIsSaid(t *testing.T) {
 	e := accountEngine(t, fake{"POST /api/calendars": says(502, "")})
